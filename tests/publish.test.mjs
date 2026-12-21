@@ -88,6 +88,9 @@ test('publishes the exact source, custom installer, SHA-256 and manifest before 
   assert.equal(JSON.parse(result.stdout).recovered, false)
   const args = JSON.parse(readFileSync(join(repo, 'create.json')))
   assert.deepEqual(args.slice(0, 5), ['release', 'create', tag, '--target', source])
+  const notes = args[args.indexOf('--notes') + 1]
+  assert.ok(notes.includes('https://github.com/test/repo/releases/latest'))
+  assert.doesNotMatch(notes, /应用仍使用官方更新源/)
   assert.ok(args.includes(join(nsis, installer)))
   assert.ok(args.includes(join(nsis, installer + '.sha256')))
   assert.ok(args.includes(join(repo, 'version.json')))

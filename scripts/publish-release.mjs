@@ -79,7 +79,7 @@ await run({}, async () => {
     const installer = await prepareInstaller(name)
     const notes = [
       `非官方构建。基于 [Clash Verge Rev ${upstreamVersion} 源码](https://github.com/clash-verge-rev/clash-verge-rev/tree/${upstreamCommit})（[GPL-3.0](https://github.com/clash-verge-rev/clash-verge-rev/blob/${upstreamCommit}/LICENSE)）和[本次构建配置及脚本](https://github.com/${GITHUB_REPOSITORY}/tree/${source})。`,
-      'Windows x64 NSIS 安装包未签名。应用仍使用官方更新源，更新可能覆盖定制内容。',
+      `Windows x64 NSIS 安装包未签名。请从[定制版最新发布页](https://github.com/${GITHUB_REPOSITORY}/releases/latest)手动下载并安装更新。运行官方安装包或通过第三方包管理器升级仍可能覆盖定制内容。`,
       '请使用同名 .sha256 文件校验安装包。version.json 包含上游提交、补丁和构建配置的哈希。',
     ].join('\n\n')
     // gh creates a draft and uploads all assets before making the release public.

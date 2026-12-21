@@ -1,0 +1,641 @@
+diff --git a/src-tauri/capabilities/desktop.json b/src-tauri/capabilities/desktop.json
+index fbba5dd14d922fadde47869b476b12288069cd2d..7a15736e8c536825a5a9360282293841aa76adc6 100755
+--- a/src-tauri/capabilities/desktop.json
++++ b/src-tauri/capabilities/desktop.json
+@@ -5,13 +5,9 @@
+   "windows": ["main"],
+   "permissions": [
+     "global-shortcut:default",
+-    "updater:default",
+     "dialog:default",
+     "dialog:allow-ask",
+     "dialog:allow-message",
+-    "updater:default",
+-    "updater:allow-check",
+-    "updater:allow-download-and-install",
+     "deep-link:default",
+     "autostart:allow-enable",
+     "autostart:allow-disable",
+diff --git a/src-tauri/src/config/verge.rs b/src-tauri/src/config/verge.rs
+index 26d11c21f92d2fa94549f503f08613283249de4c..9565eabaa33e4d7b5d9aba13c1af9120d126e397 100644
+--- a/src-tauri/src/config/verge.rs
++++ b/src-tauri/src/config/verge.rs
+@@ -371,7 +371,7 @@ impl IVerge {
+             proxy_guard_duration: Some(30),
+             auto_close_connection: Some(true),
+             auto_switch_selector_group: Some(true),
+-            auto_check_update: Some(true),
++            auto_check_update: Some(crate::constants::APP_UPDATES_ENABLED),
+             enable_builtin_enhanced: Some(true),
+             auto_log_clean: Some(2), // 1: 1天, 2: 7天, 3: 30天, 4: 90天
+             enable_auto_backup_schedule: Some(false),
+diff --git a/src-tauri/src/constants.rs b/src-tauri/src/constants.rs
+index 34b28f2f765cd49be71ee794efe553eed65189f6..a9c6460f4f99036b50a7d6276a1e13c08fd7747e 100644
+--- a/src-tauri/src/constants.rs
++++ b/src-tauri/src/constants.rs
+@@ -1,5 +1,8 @@
+ use std::time::Duration;
+ 
++// A saved auto_check_update preference must never opt a custom build into official binaries.
++pub const APP_UPDATES_ENABLED: bool = false;
++
+ pub mod network {
+     pub const DEFAULT_EXTERNAL_CONTROLLER: &str = "127.0.0.1:9097";
+ 
+diff --git a/src-tauri/src/core/updater.rs b/src-tauri/src/core/updater.rs
+index 7e189f24befd5ca68eb98e99c83fb5f06f356193..94aa07fc9b48c2843a80f23ff96e890b910689ac 100644
+--- a/src-tauri/src/core/updater.rs
++++ b/src-tauri/src/core/updater.rs
+@@ -298,6 +298,11 @@ impl SilentUpdater {
+         version: &str,
+         on_event: impl Fn(DownloadEvent) + Sync,
+     ) -> Result<InstallUpdateOutcome> {
++        // Reject even an installer cached by an earlier official build.
++        anyhow::ensure!(
++            crate::constants::APP_UPDATES_ENABLED,
++            "In-app updates are disabled for custom builds"
++        );
+         let cancel = CancellationToken::new();
+         {
+             let mut slot = self.manual_cancel.lock();
+@@ -459,6 +464,22 @@ impl SilentUpdater {
+ mod tests {
+     use super::is_build_to_stable;
+ 
++    // The Windows all-features job enables tauri/test through the clippy feature.
++    #[cfg(all(target_os = "windows", feature = "clippy"))]
++    #[test]
++    fn custom_build_rejects_direct_install_commands() -> anyhow::Result<()> {
++        let app = tauri::Builder::default()
++            .any_thread()
++            .build(tauri::test::mock_context(tauri::test::noop_assets()))?;
++        let result = tauri::async_runtime::block_on(crate::cmd::install_update(
++            app.handle().clone(),
++            "99.0.0".to_owned(),
++            tauri::ipc::Channel::new(|_| panic!("unexpected update event")),
++        ));
++        assert!(matches!(result, Err(err) if err.to_string() == "In-app updates are disabled for custom builds"));
++        Ok(())
++    }
++
+     #[test]
+     fn is_build_to_stable_matches_build_metadata_to_the_same_base() {
+         assert!(is_build_to_stable("2.4.3+5", "2.4.3"));
+diff --git a/src-tauri/src/feat/executor.rs b/src-tauri/src/feat/executor.rs
+index 1e0d5333d8f3f30f45a6a0d2d8287708dfcfa4a4..dc53b4dc8709285c3eb5038c2a01e2504544a9fb 100644
+--- a/src-tauri/src/feat/executor.rs
++++ b/src-tauri/src/feat/executor.rs
+@@ -163,7 +163,7 @@ pub(super) async fn apply(config_write: &MutexGuard<'_, ()>, patch: Patch<'_>, e
+     transaction.commit();
+     match patch {
+         Patch::Verge { patch, .. } => {
+-            if patch.auto_check_update == Some(false) {
++            if crate::constants::APP_UPDATES_ENABLED && patch.auto_check_update == Some(false) {
+                 SilentUpdater::global().discard_pending().await;
+             }
+             if effects.before_commit.contains(&Effect::ClashConfig) {
+diff --git a/src-tauri/src/lib.rs b/src-tauri/src/lib.rs
+index dab7ba877740f74bf925bae2d4c9a01fa617103c..2e33f9541150eeaa2b8a629deddb5d5b97bd1b99 100644
+--- a/src-tauri/src/lib.rs
++++ b/src-tauri/src/lib.rs
+@@ -46,18 +46,9 @@ mod app_init {
+ 
+     /// Setup plugins for the Tauri builder
+     pub fn setup_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+-        #[allow(unused_mut)]
+         let mut builder = builder
+             .plugin(tauri_plugin_clash_verge_sysinfo::init())
+             .plugin(tauri_plugin_notification::init())
+-            .plugin(
+-                tauri_plugin_updater::Builder::new()
+-                    .default_version_comparator(|current, release| {
+-                        release.version > current
+-                            || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
+-                    })
+-                    .build(),
+-            )
+             .plugin(tauri_plugin_clipboard_manager::init())
+             .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+             .plugin(tauri_plugin_fs::init())
+@@ -73,6 +64,17 @@ mod app_init {
+                     .build(),
+             );
+ 
++        if crate::constants::APP_UPDATES_ENABLED {
++            builder = builder.plugin(
++                tauri_plugin_updater::Builder::new()
++                    .default_version_comparator(|current, release| {
++                        release.version > current
++                            || core::updater::is_build_to_stable(&current.to_string(), &release.version.to_string())
++                    })
++                    .build(),
++            );
++        }
++
+         // Devtools plugin only in debug mode with feature tauri-dev
+         // to avoid duplicated registering of logger since the devtools plugin also registers a logger
+         #[cfg(all(debug_assertions, not(feature = "tokio-trace"), feature = "tauri-dev"))]
+diff --git a/src-tauri/src/utils/resolve/mod.rs b/src-tauri/src/utils/resolve/mod.rs
+index 00ec70222699d482a0002fa196c0428dc5c78a26..c8401b6ec00799c7ab1d7d5c353cf8b6630db0ba 100644
+--- a/src-tauri/src/utils/resolve/mod.rs
++++ b/src-tauri/src/utils/resolve/mod.rs
+@@ -80,7 +80,9 @@ async fn resolve_setup() {
+         init_core_manager().await;
+     });
+ 
+-    init_silent_updater();
++    if crate::constants::APP_UPDATES_ENABLED {
++        init_silent_updater();
++    }
+ 
+     let _ = futures::join!(
+         core_init,
+diff --git a/src-tauri/tauri.conf.json b/src-tauri/tauri.conf.json
+index 6807524f9e27e3aaccf5dc1dff21475997b64e36..de13e6470f3adb19d67fb91f7188bd5ec0c293bc 100755
+--- a/src-tauri/tauri.conf.json
++++ b/src-tauri/tauri.conf.json
+@@ -18,7 +18,7 @@
+     "copyright": "GNU General Public License v3.0",
+     "category": "DeveloperTool",
+     "shortDescription": "Clash Verge Rev",
+-    "createUpdaterArtifacts": true
++    "createUpdaterArtifacts": false
+   },
+   "build": {
+     "beforeBuildCommand": "pnpm run web:build",
+@@ -30,17 +30,6 @@
+   "productName": "Clash Verge",
+   "identifier": "io.github.clash-verge-rev.clash-verge-rev",
+   "plugins": {
+-    "updater": {
+-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK",
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-proxy.json"
+-      ],
+-      "windows": {
+-        "installMode": "passive"
+-      }
+-    },
+     "deep-link": {
+       "desktop": {
+         "schemes": ["clash", "clash-verge"]
+diff --git a/src-tauri/webview2.arm64.json b/src-tauri/webview2.arm64.json
+index d172cb5bb0e9bb23cbad3f4d81b778277c857f0f..9bc2f98b599f45bd5acb2bc17dd1194330064a2e 100644
+--- a/src-tauri/webview2.arm64.json
++++ b/src-tauri/webview2.arm64.json
+@@ -20,17 +20,5 @@
+         "template": "./packages/windows/installer.nsi"
+       }
+     }
+-  },
+-  "plugins": {
+-    "updater": {
+-      "active": true,
+-      "dialog": false,
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json"
+-      ],
+-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK"
+-    }
+   }
+ }
+diff --git a/src-tauri/webview2.x64.json b/src-tauri/webview2.x64.json
+index 0368f9f81fcbefbc11c59edbd49fe220f1262d08..244e33a7e4523abfa0f1082673d2df2a9e5f3c20 100644
+--- a/src-tauri/webview2.x64.json
++++ b/src-tauri/webview2.x64.json
+@@ -20,17 +20,5 @@
+         "template": "./packages/windows/installer.nsi"
+       }
+     }
+-  },
+-  "plugins": {
+-    "updater": {
+-      "active": true,
+-      "dialog": false,
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json"
+-      ],
+-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK"
+-    }
+   }
+ }
+diff --git a/src-tauri/webview2.x86.json b/src-tauri/webview2.x86.json
+index 205c2f74e9e3a73edcb11f24b67100b546b1725c..2857f9d1c96e3c73e751bf013c82f5d6b63e70a1 100644
+--- a/src-tauri/webview2.x86.json
++++ b/src-tauri/webview2.x86.json
+@@ -20,17 +20,5 @@
+         "template": "./packages/windows/installer.nsi"
+       }
+     }
+-  },
+-  "plugins": {
+-    "updater": {
+-      "active": true,
+-      "dialog": false,
+-      "endpoints": [
+-        "https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2.json",
+-        "https://update.hwdns.net/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json",
+-        "https://gh-proxy.org/https://github.com/clash-verge-rev/clash-verge-rev/releases/download/updater/update-fixed-webview2-proxy.json"
+-      ],
+-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQyOEMyRjBCQkVGOUJEREYKUldUZnZmbStDeStNMHU5Mmo1N24xQXZwSVRYbXA2NUpzZE5oVzlqeS9Bc0t6RVV4MmtwVjBZaHgK"
+-    }
+   }
+ }
+diff --git a/src/components/home/system-info-card.tsx b/src/components/home/system-info-card.tsx
+index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b835b8a23 100644
+--- a/src/components/home/system-info-card.tsx
++++ b/src/components/home/system-info-card.tsx
+@@ -6,23 +6,25 @@ import {
+   ExtensionOutlined,
+   PauseCircleOutlined,
+ } from '@mui/icons-material'
+-import { Typography, Stack, Divider, Chip, IconButton } from '@mui/material'
+-import { useLockFn } from 'ahooks'
+-import { useCallback, useEffect, useMemo } from 'react'
++import {
++  Typography,
++  Stack,
++  Divider,
++  Chip,
++  IconButton,
++  Link,
++} from '@mui/material'
++import { useCallback, useMemo } from 'react'
+ import { useTranslation } from 'react-i18next'
+ import { useNavigate } from 'react-router'
+ 
+ import { useServiceInstaller } from '@/hooks/use-service-installer'
+ import { useSystemState } from '@/hooks/use-system-state'
+-import {
+-  useUpdate,
+-  updateLastCheckTime,
+-  readLastCheckTime,
+-} from '@/hooks/use-update'
+ import { useVerge } from '@/hooks/use-verge'
+ import { getSystemInfo } from '@/services/cmds'
+ import { showNotice } from '@/services/notice-service'
+ import { useQuery } from '@/services/query-client'
++import { openCustomReleases } from '@/services/update'
+ import { version as appVersion } from '@root/package.json'
+ 
+ import { EnhancedCard } from './enhanced-card'
+@@ -47,29 +49,11 @@ export const SystemInfoCard = () => {
+     useSystemState()
+   const { installServiceAndRestartCore } = useServiceInstaller()
+ 
+-  const { checkUpdate: triggerCheckUpdate, lastCheckUpdate } = useUpdate(true)
+-
+   const { data: osInfo = '' } = useQuery({
+     queryKey: ['getSystemInfo'],
+     queryFn: getOsInfo,
+   })
+ 
+-  const lastCheckUpdateText = useMemo(
+-    () => (lastCheckUpdate ? new Date(lastCheckUpdate).toLocaleString() : '-'),
+-    [lastCheckUpdate],
+-  )
+-
+-  useEffect(() => {
+-    if (!verge?.auto_check_update) return
+-    if (readLastCheckTime() !== null) return
+-
+-    updateLastCheckTime()
+-    const timeoutId = window.setTimeout(() => {
+-      triggerCheckUpdate().catch(console.error)
+-    }, 5000)
+-    return () => window.clearTimeout(timeoutId)
+-  }, [verge?.auto_check_update, triggerCheckUpdate])
+-
+   const goToSettings = useCallback(() => {
+     navigate('/settings')
+   }, [navigate])
+@@ -90,24 +74,6 @@ export const SystemInfoCard = () => {
+     }
+   }, [isSidecarMode, installServiceAndRestartCore, mutateSystemState])
+ 
+-  const onCheckUpdate = useLockFn(async () => {
+-    try {
+-      const result = await triggerCheckUpdate()
+-      const info = result.data
+-      if (!info?.available) {
+-        showNotice.success(
+-          'settings.components.verge.advanced.notifications.latestVersion',
+-        )
+-      } else {
+-        showNotice.info('shared.feedback.notifications.updateAvailable', 2000)
+-        goToSettings()
+-      }
+-    } catch (err) {
+-      console.warn('update check failed:', err)
+-      showNotice.warning(err)
+-    }
+-  })
+-
+   const autoLaunchEnabled = useMemo(
+     () => verge?.enable_auto_launch || false,
+     [verge],
+@@ -259,20 +225,11 @@ export const SystemInfoCard = () => {
+         <Divider />
+         <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
+           <Typography variant="body2" color="text.secondary">
+-            {t('home.components.systemInfo.fields.lastCheckUpdate')}
+-          </Typography>
+-          <Typography
+-            variant="body2"
+-            onClick={onCheckUpdate}
+-            sx={{
+-              cursor: 'pointer',
+-              textDecoration: 'underline',
+-              fontWeight: 'medium',
+-              '&:hover': { opacity: 0.7 },
+-            }}
+-          >
+-            {lastCheckUpdateText}
++            {t('settings.components.verge.advanced.fields.checkUpdates')}
+           </Typography>
++          <Link component="button" variant="body2" onClick={openCustomReleases}>
++            {t('settings.modals.update.actions.goToRelease')}
++          </Link>
+         </Stack>
+         <Divider />
+         <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
+diff --git a/src/components/layout/layout-sidebar.tsx b/src/components/layout/layout-sidebar.tsx
+index 17a1df7d6e974c8e5e6aacb38461cb5542680524..71c5d31e19177b1e0890996056613f3b37bdc73b 100644
+--- a/src/components/layout/layout-sidebar.tsx
++++ b/src/components/layout/layout-sidebar.tsx
+@@ -9,6 +9,7 @@ import LogoSvg from '@/assets/image/logo.svg?react'
+ import { useVerge } from '@/hooks/use-verge'
+ import { useNavMenuOrder } from '@/pages/_layout/hooks'
+ import { navItems } from '@/pages/_navigation'
++import { APP_UPDATES_ENABLED } from '@/services/update'
+ 
+ import { SortableItem } from '../base'
+ 
+@@ -143,7 +144,7 @@ export const LayoutSidebar = (props: LayoutSidebarProps) => {
+           />
+           <LogoSvg fill={isDark ? 'white' : 'black'} />
+         </div>
+-        <UpdateButton className="the-newbtn" />
++        {APP_UPDATES_ENABLED && <UpdateButton className="the-newbtn" />}
+       </div>
+ 
+       {/* Edit navigation menu badge */}
+diff --git a/src/components/setting/mods/misc-viewer.tsx b/src/components/setting/mods/misc-viewer.tsx
+index 59636acc80d4bfc6319935341784eaa557119db0..7d8e55e832d47cd1b4636fc54e0b780369ea83d7 100644
+--- a/src/components/setting/mods/misc-viewer.tsx
++++ b/src/components/setting/mods/misc-viewer.tsx
+@@ -37,7 +37,6 @@ const buildInitialValues = (verge?: IVergeConfig | null) => ({
+   appLogMaxCount: verge?.app_log_max_count ?? 8,
+   autoCloseConnection: verge?.auto_close_connection ?? true,
+   autoSwitchSelectorGroup: verge?.auto_switch_selector_group ?? true,
+-  autoCheckUpdate: verge?.auto_check_update ?? true,
+   enableBuiltinEnhanced: verge?.enable_builtin_enhanced ?? true,
+   proxyLayoutColumn: verge?.proxy_layout_column || 6,
+   enableAutoDelayDetection: verge?.enable_auto_delay_detection ?? false,
+@@ -105,7 +104,6 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
+         app_log_max_count: values.appLogMaxCount,
+         auto_close_connection: values.autoCloseConnection,
+         auto_switch_selector_group: values.autoSwitchSelectorGroup,
+-        auto_check_update: values.autoCheckUpdate,
+         enable_builtin_enhanced: values.enableBuiltinEnhanced,
+         proxy_layout_column: values.proxyLayoutColumn,
+         enable_auto_delay_detection: values.enableAutoDelayDetection,
+@@ -274,22 +272,6 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
+           />
+         </ListItem>
+ 
+-        <ListItem
+-          data-setting-target="settings.modals.misc.fields.autoCheckUpdate"
+-          sx={{ padding: '5px 2px' }}
+-        >
+-          <ListItemText
+-            primary={t('settings.modals.misc.fields.autoCheckUpdate')}
+-          />
+-          <Switch
+-            edge="end"
+-            checked={values.autoCheckUpdate}
+-            onChange={(_, c) =>
+-              setValues((v) => ({ ...v, autoCheckUpdate: c }))
+-            }
+-          />
+-        </ListItem>
+-
+         <ListItem
+           data-setting-target="settings.modals.misc.fields.enableBuiltinEnhanced"
+           sx={{ padding: '5px 2px' }}
+diff --git a/src/components/setting/setting-verge-advanced.tsx b/src/components/setting/setting-verge-advanced.tsx
+index 414225b25270836da26fdf5f521e68aef2b1a477..7b85c78b9eb9561a3a6cc4d5b2f0b0142970265e 100644
+--- a/src/components/setting/setting-verge-advanced.tsx
++++ b/src/components/setting/setting-verge-advanced.tsx
+@@ -4,7 +4,6 @@ import { useCallback, useRef } from 'react'
+ import { useTranslation } from 'react-i18next'
+ 
+ import { DialogRef, TooltipIcon } from '@/components/base'
+-import { updateLastCheckTime } from '@/hooks/use-update'
+ import {
+   exitApp,
+   exportDiagnosticInfo,
+@@ -15,7 +14,7 @@ import {
+ } from '@/services/cmds'
+ import { mutate } from '@/services/mutate'
+ import { showNotice } from '@/services/notice-service'
+-import { checkForUpdate as checkUpdate } from '@/services/update'
++import { CUSTOM_REPOSITORY, openCustomReleases } from '@/services/update'
+ import { version } from '@root/package.json'
+ 
+ import { BackupViewer } from './mods/backup-viewer'
+@@ -26,7 +25,6 @@ import { LiteModeViewer } from './mods/lite-mode-viewer'
+ import { MiscViewer } from './mods/misc-viewer'
+ import { SettingItem, SettingList } from './mods/setting-comp'
+ import { ThemeViewer } from './mods/theme-viewer'
+-import { UpdateViewer, type UpdateViewerRef } from './mods/update-viewer'
+ 
+ interface Props {
+   onError?: (err: Error) => void
+@@ -40,27 +38,9 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+   const miscRef = useRef<DialogRef>(null)
+   const themeRef = useRef<DialogRef>(null)
+   const layoutRef = useRef<DialogRef>(null)
+-  const updateRef = useRef<UpdateViewerRef>(null)
+   const backupRef = useRef<DialogRef>(null)
+   const liteModeRef = useRef<DialogRef>(null)
+ 
+-  const onCheckUpdate = async () => {
+-    try {
+-      const info = await checkUpdate()
+-      updateLastCheckTime()
+-      if (!info?.available) {
+-        showNotice.success(
+-          'settings.components.verge.advanced.notifications.latestVersion',
+-        )
+-      } else {
+-        updateRef.current?.open(info)
+-      }
+-    } catch (err) {
+-      console.warn('update check failed:', err)
+-      showNotice.warning(err)
+-    }
+-  }
+-
+   const onExportDiagnosticInfo = useCallback(async () => {
+     await mutate(() => exportDiagnosticInfo(), {
+       id: 'export-diagnostic-info',
+@@ -85,7 +65,6 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+       <HotkeyViewer ref={hotkeyRef} />
+       <MiscViewer ref={miscRef} />
+       <LayoutViewer ref={layoutRef} />
+-      <UpdateViewer ref={updateRef} />
+       <BackupViewer ref={backupRef} />
+       <LiteModeViewer ref={liteModeRef} />
+ 
+@@ -133,8 +112,9 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+ 
+       <SettingItem
+         data-setting-target="settings.components.verge.advanced.fields.checkUpdates"
+-        onClick={onCheckUpdate}
++        onClick={openCustomReleases}
+         label={t('settings.components.verge.advanced.fields.checkUpdates')}
++        secondary={`GitHub · ${CUSTOM_REPOSITORY}`}
+       />
+ 
+       <SettingItem
+diff --git a/src/components/setting/setting-verge-basic.tsx b/src/components/setting/setting-verge-basic.tsx
+index 5824c66f7dabf77d42db3e244a481b46aaa9d1d4..099c31611f00a1f9beac8e6d25dccc95cc521d91 100644
+--- a/src/components/setting/setting-verge-basic.tsx
++++ b/src/components/setting/setting-verge-basic.tsx
+@@ -22,7 +22,6 @@ import { MiscViewer } from './mods/misc-viewer'
+ import { SettingItem, SettingList } from './mods/setting-comp'
+ import { ThemeModeSwitch } from './mods/theme-mode-switch'
+ import { ThemeViewer } from './mods/theme-viewer'
+-import { UpdateViewer } from './mods/update-viewer'
+ 
+ interface Props {
+   onError?: (err: Error) => void
+@@ -69,7 +68,6 @@ const SettingVergeBasic = ({ onError }: Props) => {
+   const miscRef = useRef<DialogRef>(null)
+   const themeRef = useRef<DialogRef>(null)
+   const layoutRef = useRef<DialogRef>(null)
+-  const updateRef = useRef<DialogRef>(null)
+   const backupRef = useRef<DialogRef>(null)
+ 
+   const onChangeData = (patch: any) => {
+@@ -98,7 +96,6 @@ const SettingVergeBasic = ({ onError }: Props) => {
+       <HotkeyViewer ref={hotkeyRef} />
+       <MiscViewer ref={miscRef} />
+       <LayoutViewer ref={layoutRef} />
+-      <UpdateViewer ref={updateRef} />
+       <BackupViewer ref={backupRef} />
+ 
+       <SettingItem
+diff --git a/src/components/setting/settings-catalog.ts b/src/components/setting/settings-catalog.ts
+index a99e96ecd1be6ad8cbff99b482ee3d1c1a4770f4..f43f01b4ace0a288d6c9629790fd9b51e53c8017 100644
+--- a/src/components/setting/settings-catalog.ts
++++ b/src/components/setting/settings-catalog.ts
+@@ -482,7 +482,6 @@ const settingsCatalog: readonly SettingEntry[] = [
+       'auto close connections',
+     'settings.modals.misc.fields.autoSwitchSelectorGroup':
+       'auto switch select group',
+-    'settings.modals.misc.fields.autoCheckUpdate': 'auto check update',
+     'settings.modals.misc.fields.enableBuiltinEnhanced':
+       'enable builtin enhanced',
+     'settings.modals.misc.fields.proxyLayoutColumns': 'proxy layout columns',
+diff --git a/src/hooks/use-update.ts b/src/hooks/use-update.ts
+index 0c5c5f955c3e5242b75a0be010482891828429ff..d72cf945717ead3c76eb1c8b101e4e5ecb2c9cc5 100644
+--- a/src/hooks/use-update.ts
++++ b/src/hooks/use-update.ts
+@@ -5,14 +5,14 @@ import { useVerge } from './use-verge'
+ 
+ const LAST_CHECK_KEY = 'last_check_update'
+ 
+-export const readLastCheckTime = (): number | null => {
++const readLastCheckTime = (): number | null => {
+   const stored = localStorage.getItem(LAST_CHECK_KEY)
+   if (!stored) return null
+   const ts = parseInt(stored, 10)
+   return isNaN(ts) ? null : ts
+ }
+ 
+-export const updateLastCheckTime = (timestamp?: number): number => {
++const updateLastCheckTime = (timestamp?: number): number => {
+   const now = timestamp ?? Date.now()
+   localStorage.setItem(LAST_CHECK_KEY, now.toString())
+   setCacheData([LAST_CHECK_KEY], now)
+diff --git a/src/services/update.test.ts b/src/services/update.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..714860ab18502b60932ca542141424604a85ffdb
+--- /dev/null
++++ b/src/services/update.test.ts
+@@ -0,0 +1,39 @@
++import { openUrl } from '@tauri-apps/plugin-opener'
++import { check } from '@tauri-apps/plugin-updater'
++import { expect, it, vi } from 'vitest'
++
++import { checkForUpdate, openCustomReleases } from './update'
++
++vi.mock('@tauri-apps/plugin-updater', () => ({ check: vi.fn() }))
++vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }))
++
++it('keeps checks silent and opens only the custom releases on request', async () => {
++  expect(await checkForUpdate()).toBeNull()
++  expect(openUrl).not.toHaveBeenCalled()
++  await openCustomReleases()
++  expect(openUrl).toHaveBeenCalledExactlyOnceWith(
++    'https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest',
++  )
++  expect(check).not.toHaveBeenCalled()
++})
++
++it('ships no updater endpoints or desktop plugin permissions', () => {
++  const configs = import.meta.glob(
++    ['../../src-tauri/tauri*.conf.json', '../../src-tauri/webview2.*.json'],
++    { eager: true, import: 'default' },
++  )
++  const capabilities = import.meta.glob('../../src-tauri/capabilities/*.json', {
++    eager: true,
++    import: 'default',
++  })
++  expect(configs).toHaveProperty(['../../src-tauri/tauri.conf.json'])
++  expect(capabilities).toHaveProperty([
++    '../../src-tauri/capabilities/desktop.json',
++  ])
++  for (const config of Object.values(configs)) {
++    expect(config).not.toHaveProperty('plugins.updater')
++  }
++  for (const capability of Object.values(capabilities)) {
++    expect(JSON.stringify(capability)).not.toContain('"updater:')
++  }
++})
+diff --git a/src/services/update.ts b/src/services/update.ts
+index f541aee112098a7a88f38a242f913b6b5fa60e7c..f58a9919dcfaf2b38961f83cc8c04d6c56370119 100644
+--- a/src/services/update.ts
++++ b/src/services/update.ts
+@@ -4,10 +4,20 @@ import {
+   type Update,
+ } from '@tauri-apps/plugin-updater'
+ 
+-// The plugin's version comparator is overridden in src-tauri/src/lib.rs, so an update
+-// returned by `check` is already installable and needs no extra filtering here.
++import { showNotice } from '@/services/notice-service'
++import { openExternalUrl } from '@/utils/open-external-url'
++
++export const APP_UPDATES_ENABLED = false
++export const CUSTOM_REPOSITORY = 'Ghpt6/custom-clash-verge-rev'
++
++export const openCustomReleases = () =>
++  openExternalUrl(
++    `https://github.com/${CUSTOM_REPOSITORY}/releases/latest`,
++  ).catch(showNotice.error)
++
++// A check must never open the browser or contact the official updater in a custom build.
+ export const checkForUpdate = async (
+   options?: CheckOptions,
+ ): Promise<Update | null> => {
+-  return check(options ?? {})
++  return APP_UPDATES_ENABLED ? check(options ?? {}) : null
+ }
