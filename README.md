@@ -6,7 +6,8 @@
 
 应用 [0001-disable-official-app-updates.patch](patches/0001-disable-official-app-updates.patch) 的版本关闭了应用自身的官方更新。即使旧配置中 `auto_check_update` 为 `true`，应用也不会在启动时或后台检查、下载官方安装包，已有缓存也无法通过应用内命令安装。补丁不会清除旧配置或缓存。
 
-- 在首页「系统信息」点击「前往发布页」，或在设置中点击「检查更新」，浏览器会打开[定制版最新发布页](https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest)。请核对 Release 标签和安装包的 SHA-256，手动安装新版。应用内仍显示上游版本号，定制修订号见 Release 标签和附件名。
+- 在首页「系统信息」或设置中点击「检查更新」，应用会读取[定制版最新正式发布的版本记录](https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest/download/version.json)，按上游版本号和定制修订号依次比较。没有新版时提示「当前已是最新版本」，有新版时弹窗显示当前版本和新版本。检查失败会单独提示。
+- 只有在新版提示中点击「前往发布页」才会打开浏览器。请核对 Release 标签和安装包的 SHA-256，手动安装新版。也可以直接访问[定制版最新发布页](https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest)。
 - 订阅、规则和 Mihomo 内核更新保持原有行为。GitHub Actions 仍会跟踪上游正式版并自动构建。
 - 首个无补丁版本 `v2.6.0-custom-1` 仍使用官方更新源。使用该版本时请先关闭自动检查更新，再手动安装带有本补丁的定制版本。手动运行官方安装包或使用第三方包管理器更新仍可能覆盖定制版。
 
@@ -41,6 +42,8 @@ node --test tests/*.test.mjs
 1. 在 Linux 上查询上游、计算哈希并测试自动化脚本。将构建计划传给后续任务。
 2. 在只读权限的 Windows 运行器上校验提交并应用补丁。沿用上游的 Node.js、pnpm 和 Rust 版本，缓存 pnpm 和 Cargo 依赖，准备内核与服务文件，运行前端测试、Rust 测试和 Tauri 构建。
 3. 在独立发布任务中复核原始计划。将 Windows x64 安装包、同名 `.sha256` 校验文件和 `version.json` 发布到 GitHub Releases。标签指向本次构建使用的定制仓库提交。发布成功后单独提交版本记录。Actions 中的安装包保留 7 天。
+
+工作流通过 `VITE_CUSTOM_RELEASE_TAG` 将本次构建计划的 `next.releaseTag` 写入前端。手动构建或调试时，请在启动 Vite 前将这个环境变量设为对应的完整标签，例如 `v2.6.0-custom-3`。缺少定制修订号时，应用只显示上游版本并提示检查失败。
 
 **当前安装包未签名。** [Tauri 构建配置](config/tauri.windows.json) 关闭了更新签名产物生成。应用内官方更新由上面的定制补丁单独禁用。
 

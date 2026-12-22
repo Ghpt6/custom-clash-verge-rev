@@ -248,10 +248,10 @@ index 205c2f74e9e3a73edcb11f24b67100b546b1725c..2857f9d1c96e3c73e751bf013c82f5d6
    }
  }
 diff --git a/src/components/home/system-info-card.tsx b/src/components/home/system-info-card.tsx
-index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b835b8a23 100644
+index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..5f82feb235e3e0127ad9a771e04318f235f0563c 100644
 --- a/src/components/home/system-info-card.tsx
 +++ b/src/components/home/system-info-card.tsx
-@@ -6,23 +6,25 @@ import {
+@@ -6,24 +6,26 @@ import {
    ExtensionOutlined,
    PauseCircleOutlined,
  } from '@mui/icons-material'
@@ -270,6 +270,7 @@ index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b
  import { useTranslation } from 'react-i18next'
  import { useNavigate } from 'react-router'
  
++import { useCustomUpdate } from '@/hooks/use-custom-update'
  import { useServiceInstaller } from '@/hooks/use-service-installer'
  import { useSystemState } from '@/hooks/use-system-state'
 -import {
@@ -281,16 +282,19 @@ index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b
  import { getSystemInfo } from '@/services/cmds'
  import { showNotice } from '@/services/notice-service'
  import { useQuery } from '@/services/query-client'
-+import { openCustomReleases } from '@/services/update'
- import { version as appVersion } from '@root/package.json'
+-import { version as appVersion } from '@root/package.json'
++import { currentVersion } from '@/services/update'
  
  import { EnhancedCard } from './enhanced-card'
-@@ -47,29 +49,11 @@ export const SystemInfoCard = () => {
+ 
+@@ -46,30 +48,13 @@ export const SystemInfoCard = () => {
+   const { runningMode, isAdminMode, isSidecarMode, mutateSystemState } =
      useSystemState()
    const { installServiceAndRestartCore } = useServiceInstaller()
- 
--  const { checkUpdate: triggerCheckUpdate, lastCheckUpdate } = useUpdate(true)
 -
+-  const { checkUpdate: triggerCheckUpdate, lastCheckUpdate } = useUpdate(true)
++  const { checking, onCheckUpdate, updateDialog } = useCustomUpdate()
+ 
    const { data: osInfo = '' } = useQuery({
      queryKey: ['getSystemInfo'],
      queryFn: getOsInfo,
@@ -315,7 +319,7 @@ index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b
    const goToSettings = useCallback(() => {
      navigate('/settings')
    }, [navigate])
-@@ -90,24 +74,6 @@ export const SystemInfoCard = () => {
+@@ -90,24 +75,6 @@ export const SystemInfoCard = () => {
      }
    }, [isSidecarMode, installServiceAndRestartCore, mutateSystemState])
  
@@ -340,10 +344,12 @@ index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b
    const autoLaunchEnabled = useMemo(
      () => verge?.enable_auto_launch || false,
      [verge],
-@@ -259,20 +225,11 @@ export const SystemInfoCard = () => {
+@@ -257,33 +224,27 @@ export const SystemInfoCard = () => {
+           </Typography>
+         </Stack>
          <Divider />
-         <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
-           <Typography variant="body2" color="text.secondary">
+-        <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
+-          <Typography variant="body2" color="text.secondary">
 -            {t('home.components.systemInfo.fields.lastCheckUpdate')}
 -          </Typography>
 -          <Typography
@@ -357,14 +363,34 @@ index 436ee23faaf7f18dd0c5b3fdb6b0cb37e6751e4c..e2b9af16e07c6c882e2ae236f46ecc1b
 -            }}
 -          >
 -            {lastCheckUpdateText}
-+            {t('settings.components.verge.advanced.fields.checkUpdates')}
-           </Typography>
-+          <Link component="button" variant="body2" onClick={openCustomReleases}>
-+            {t('settings.modals.update.actions.goToRelease')}
-+          </Link>
-         </Stack>
-         <Divider />
+-          </Typography>
+-        </Stack>
+-        <Divider />
          <Stack direction="row" sx={{ justifyContent: 'space-between' }}>
+           <Typography variant="body2" color="text.secondary">
+             {t('home.components.systemInfo.fields.vergeVersion')}
+           </Typography>
+           <Typography variant="body2" sx={{ fontWeight: 'medium' }}>
+-            v{appVersion}
++            {currentVersion}
+           </Typography>
+         </Stack>
++        <Divider />
++        <Link
++          component="button"
++          variant="body2"
++          onClick={onCheckUpdate}
++          disabled={checking}
++        >
++          {checking
++            ? t('shared.statuses.loading')
++            : t('settings.components.verge.advanced.fields.checkUpdates')}
++        </Link>
+       </Stack>
++      {updateDialog}
+     </EnhancedCard>
+   )
+ }
 diff --git a/src/components/layout/layout-sidebar.tsx b/src/components/layout/layout-sidebar.tsx
 index 17a1df7d6e974c8e5e6aacb38461cb5542680524..71c5d31e19177b1e0890996056613f3b37bdc73b 100644
 --- a/src/components/layout/layout-sidebar.tsx
@@ -430,26 +456,28 @@ index 59636acc80d4bfc6319935341784eaa557119db0..7d8e55e832d47cd1b4636fc54e0b7803
            data-setting-target="settings.modals.misc.fields.enableBuiltinEnhanced"
            sx={{ padding: '5px 2px' }}
 diff --git a/src/components/setting/setting-verge-advanced.tsx b/src/components/setting/setting-verge-advanced.tsx
-index 414225b25270836da26fdf5f521e68aef2b1a477..7b85c78b9eb9561a3a6cc4d5b2f0b0142970265e 100644
+index 414225b25270836da26fdf5f521e68aef2b1a477..6145c48d42d1f7a1c18865a60ea348923a85c6a8 100644
 --- a/src/components/setting/setting-verge-advanced.tsx
 +++ b/src/components/setting/setting-verge-advanced.tsx
-@@ -4,7 +4,6 @@ import { useCallback, useRef } from 'react'
+@@ -4,7 +4,7 @@ import { useCallback, useRef } from 'react'
  import { useTranslation } from 'react-i18next'
  
  import { DialogRef, TooltipIcon } from '@/components/base'
 -import { updateLastCheckTime } from '@/hooks/use-update'
++import { useCustomUpdate } from '@/hooks/use-custom-update'
  import {
    exitApp,
    exportDiagnosticInfo,
-@@ -15,7 +14,7 @@ import {
+@@ -15,8 +15,7 @@ import {
  } from '@/services/cmds'
  import { mutate } from '@/services/mutate'
  import { showNotice } from '@/services/notice-service'
 -import { checkForUpdate as checkUpdate } from '@/services/update'
-+import { CUSTOM_REPOSITORY, openCustomReleases } from '@/services/update'
- import { version } from '@root/package.json'
+-import { version } from '@root/package.json'
++import { currentVersion } from '@/services/update'
  
  import { BackupViewer } from './mods/backup-viewer'
+ import { ConfigViewer } from './mods/config-viewer'
 @@ -26,7 +25,6 @@ import { LiteModeViewer } from './mods/lite-mode-viewer'
  import { MiscViewer } from './mods/misc-viewer'
  import { SettingItem, SettingList } from './mods/setting-comp'
@@ -458,7 +486,14 @@ index 414225b25270836da26fdf5f521e68aef2b1a477..7b85c78b9eb9561a3a6cc4d5b2f0b014
  
  interface Props {
    onError?: (err: Error) => void
-@@ -40,27 +38,9 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+@@ -34,33 +32,16 @@ interface Props {
+ 
+ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+   const { t } = useTranslation()
++  const { onCheckUpdate, updateDialog } = useCustomUpdate()
+ 
+   const configRef = useRef<DialogRef>(null)
+   const hotkeyRef = useRef<DialogRef>(null)
    const miscRef = useRef<DialogRef>(null)
    const themeRef = useRef<DialogRef>(null)
    const layoutRef = useRef<DialogRef>(null)
@@ -486,25 +521,33 @@ index 414225b25270836da26fdf5f521e68aef2b1a477..7b85c78b9eb9561a3a6cc4d5b2f0b014
    const onExportDiagnosticInfo = useCallback(async () => {
      await mutate(() => exportDiagnosticInfo(), {
        id: 'export-diagnostic-info',
-@@ -85,7 +65,6 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+@@ -70,7 +51,7 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+   }, [])
+ 
+   const copyVersion = useCallback(() => {
+-    navigator.clipboard.writeText(`v${version}`).then(() => {
++    navigator.clipboard.writeText(currentVersion).then(() => {
+       showNotice.success(
+         'settings.components.verge.advanced.notifications.versionCopied',
+         1000,
+@@ -85,7 +66,7 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
        <HotkeyViewer ref={hotkeyRef} />
        <MiscViewer ref={miscRef} />
        <LayoutViewer ref={layoutRef} />
 -      <UpdateViewer ref={updateRef} />
++      {updateDialog}
        <BackupViewer ref={backupRef} />
        <LiteModeViewer ref={liteModeRef} />
  
-@@ -133,8 +112,9 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
- 
-       <SettingItem
-         data-setting-target="settings.components.verge.advanced.fields.checkUpdates"
--        onClick={onCheckUpdate}
-+        onClick={openCustomReleases}
-         label={t('settings.components.verge.advanced.fields.checkUpdates')}
-+        secondary={`GitHub · ${CUSTOM_REPOSITORY}`}
-       />
- 
-       <SettingItem
+@@ -193,7 +174,7 @@ const SettingVergeAdvanced = ({ onError: _ }: Props) => {
+           />
+         }
+       >
+-        <Typography sx={{ py: '7px', pr: 1 }}>v{version}</Typography>
++        <Typography sx={{ py: '7px', pr: 1 }}>{currentVersion}</Typography>
+       </SettingItem>
+     </SettingList>
+   )
 diff --git a/src/components/setting/setting-verge-basic.tsx b/src/components/setting/setting-verge-basic.tsx
 index 5824c66f7dabf77d42db3e244a481b46aaa9d1d4..099c31611f00a1f9beac8e6d25dccc95cc521d91 100644
 --- a/src/components/setting/setting-verge-basic.tsx
@@ -545,6 +588,70 @@ index a99e96ecd1be6ad8cbff99b482ee3d1c1a4770f4..f43f01b4ace0a288d6c9629790fd9b51
      'settings.modals.misc.fields.enableBuiltinEnhanced':
        'enable builtin enhanced',
      'settings.modals.misc.fields.proxyLayoutColumns': 'proxy layout columns',
+diff --git a/src/hooks/use-custom-update.tsx b/src/hooks/use-custom-update.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..311912a75e2abe4d806d94fa864ab875fbed21bb
+--- /dev/null
++++ b/src/hooks/use-custom-update.tsx
+@@ -0,0 +1,58 @@
++import { useState } from 'react'
++import { useTranslation } from 'react-i18next'
++
++import { BaseDialog } from '@/components/base/base-dialog'
++import { showNotice } from '@/services/notice-service'
++import {
++  checkCustomUpdate,
++  currentVersion,
++  openCustomRelease,
++} from '@/services/update'
++
++export const useCustomUpdate = () => {
++  const { t } = useTranslation()
++  const [checking, setChecking] = useState(false)
++  const [newVersion, setNewVersion] = useState<string | null>(null)
++
++  const onCheckUpdate = async () => {
++    if (checking) return
++    setChecking(true)
++    try {
++      const tag = await checkCustomUpdate(currentVersion)
++      if (tag) {
++        setNewVersion(tag)
++      } else {
++        showNotice.success(
++          'settings.components.verge.advanced.notifications.latestVersion',
++        )
++      }
++    } catch (error) {
++      console.warn('Custom update check failed', error)
++      showNotice.warning(
++        `${t('settings.components.verge.advanced.fields.checkUpdates')} · ${t('shared.feedback.errors.operationFailed')}`,
++      )
++    } finally {
++      setChecking(false)
++    }
++  }
++
++  const close = () => setNewVersion(null)
++  const updateDialog = newVersion && (
++    <BaseDialog
++      open
++      title={t('settings.modals.update.messages.available')}
++      cancelBtn={t('shared.actions.close')}
++      okBtn={t('settings.modals.update.actions.goToRelease')}
++      onClose={close}
++      onCancel={close}
++      onOk={() => {
++        close()
++        void openCustomRelease(newVersion)
++      }}
++    >
++      {currentVersion} → {newVersion}
++    </BaseDialog>
++  )
++
++  return { checking, onCheckUpdate, updateDialog }
++}
 diff --git a/src/hooks/use-update.ts b/src/hooks/use-update.ts
 index 0c5c5f955c3e5242b75a0be010482891828429ff..d72cf945717ead3c76eb1c8b101e4e5ecb2c9cc5 100644
 --- a/src/hooks/use-update.ts
@@ -568,27 +675,70 @@ index 0c5c5f955c3e5242b75a0be010482891828429ff..d72cf945717ead3c76eb1c8b101e4e5e
    setCacheData([LAST_CHECK_KEY], now)
 diff --git a/src/services/update.test.ts b/src/services/update.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..714860ab18502b60932ca542141424604a85ffdb
+index 0000000000000000000000000000000000000000..594c153249ebddf35a3f036b98ef08f5d23e2a8a
 --- /dev/null
 +++ b/src/services/update.test.ts
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,82 @@
++import { fetch } from '@tauri-apps/plugin-http'
 +import { openUrl } from '@tauri-apps/plugin-opener'
 +import { check } from '@tauri-apps/plugin-updater'
 +import { expect, it, vi } from 'vitest'
 +
-+import { checkForUpdate, openCustomReleases } from './update'
++import { checkCustomUpdate, checkForUpdate, openCustomRelease } from './update'
 +
++vi.mock('@tauri-apps/plugin-http', () => ({ fetch: vi.fn() }))
 +vi.mock('@tauri-apps/plugin-updater', () => ({ check: vi.fn() }))
 +vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: vi.fn() }))
 +
-+it('keeps checks silent and opens only the custom releases on request', async () => {
++it('keeps background checks offline', async () => {
 +  expect(await checkForUpdate()).toBeNull()
-+  expect(openUrl).not.toHaveBeenCalled()
-+  await openCustomReleases()
-+  expect(openUrl).toHaveBeenCalledExactlyOnceWith(
-+    'https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest',
-+  )
++  expect(fetch).not.toHaveBeenCalled()
 +  expect(check).not.toHaveBeenCalled()
++  expect(openUrl).not.toHaveBeenCalled()
++})
++
++const current = 'v2.6.0-custom-3'
++
++it.each([
++  ['v2.6.0-custom-10', true],
++  ['v2.10.0-custom-1', true],
++  ['v2.6.1-custom-1', true],
++  [current, false],
++  ['v2.6.0-custom-2', false],
++  ['v2.5.9-custom-99', false],
++] as const)(
++  'compares %s numerically without opening a page',
++  async (tag, newer) => {
++    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ releaseTag: tag }))
++    expect(await checkCustomUpdate(current)).toBe(newer ? tag : null)
++    expect(fetch).toHaveBeenCalledWith(
++      'https://github.com/Ghpt6/custom-clash-verge-rev/releases/latest/download/version.json',
++      expect.anything(),
++    )
++    expect(openUrl).not.toHaveBeenCalled()
++    expect(check).not.toHaveBeenCalled()
++  },
++)
++
++it('does not report a failed or invalid check as up to date', async () => {
++  for (const response of [
++    new Response(null, { status: 403 }),
++    new Response('Not JSON'),
++    Response.json({ releaseTag: 'v2.7.0' }),
++    Response.json({ releaseTag: 'v2.7.0-rc-custom-1' }),
++  ]) {
++    vi.mocked(fetch).mockResolvedValueOnce(response)
++    await expect(checkCustomUpdate(current)).rejects.toThrow()
++  }
++  await expect(checkCustomUpdate('v2.6.0')).rejects.toThrow()
++  expect(openUrl).not.toHaveBeenCalled()
++})
++
++it('opens the checked custom release only on request', async () => {
++  await openCustomRelease('v2.6.0-custom-10')
++  expect(openUrl).toHaveBeenCalledExactlyOnceWith(
++    'https://github.com/Ghpt6/custom-clash-verge-rev/releases/tag/v2.6.0-custom-10',
++  )
 +})
 +
 +it('ships no updater endpoints or desktop plugin permissions', () => {
@@ -612,10 +762,14 @@ index 0000000000000000000000000000000000000000..714860ab18502b60932ca54214142460
 +  }
 +})
 diff --git a/src/services/update.ts b/src/services/update.ts
-index f541aee112098a7a88f38a242f913b6b5fa60e7c..f58a9919dcfaf2b38961f83cc8c04d6c56370119 100644
+index f541aee112098a7a88f38a242f913b6b5fa60e7c..ed7fbf35ec85a138edb809533b7f6afd6f0af04c 100644
 --- a/src/services/update.ts
 +++ b/src/services/update.ts
-@@ -4,10 +4,20 @@ import {
+@@ -1,13 +1,52 @@
++import { fetch } from '@tauri-apps/plugin-http'
+ import {
+   check,
+   type CheckOptions,
    type Update,
  } from '@tauri-apps/plugin-updater'
  
@@ -623,16 +777,44 @@ index f541aee112098a7a88f38a242f913b6b5fa60e7c..f58a9919dcfaf2b38961f83cc8c04d6c
 -// returned by `check` is already installable and needs no extra filtering here.
 +import { showNotice } from '@/services/notice-service'
 +import { openExternalUrl } from '@/utils/open-external-url'
++import { version } from '@root/package.json'
 +
 +export const APP_UPDATES_ENABLED = false
-+export const CUSTOM_REPOSITORY = 'Ghpt6/custom-clash-verge-rev'
++const RELEASES = 'https://github.com/Ghpt6/custom-clash-verge-rev/releases'
++export const currentVersion: string =
++  import.meta.env.VITE_CUSTOM_RELEASE_TAG || `v${version}`
 +
-+export const openCustomReleases = () =>
-+  openExternalUrl(
-+    `https://github.com/${CUSTOM_REPOSITORY}/releases/latest`,
-+  ).catch(showNotice.error)
++export const openCustomRelease = (tag: string) =>
++  openExternalUrl(`${RELEASES}/tag/${tag}`).catch(showNotice.error)
 +
-+// A check must never open the browser or contact the official updater in a custom build.
++const versionParts = (tag: unknown) => {
++  const match =
++    typeof tag === 'string' &&
++    /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)-custom-([1-9]\d*)$/.exec(tag)
++  if (!match) throw new Error('Invalid custom release tag')
++  return match.slice(1).map(BigInt)
++}
++
++export const checkCustomUpdate = async (
++  currentTag: string,
++): Promise<string | null> => {
++  const current = versionParts(currentTag)
++  const response = await fetch(`${RELEASES}/latest/download/version.json`, {
++    headers: { 'User-Agent': 'custom-clash-verge-rev' },
++    signal: AbortSignal.timeout(15000),
++  })
++  if (!response.ok) throw new Error(`GitHub HTTP ${response.status}`)
++  const { releaseTag } = await response.json()
++  const latest = versionParts(releaseTag)
++  for (let i = 0; i < current.length; i++) {
++    if (latest[i] !== current[i]) {
++      return latest[i] > current[i] ? releaseTag : null
++    }
++  }
++  return null
++}
++
++// Keep the official updater and its background callers separate from manual checks.
  export const checkForUpdate = async (
    options?: CheckOptions,
  ): Promise<Update | null> => {

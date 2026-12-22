@@ -131,6 +131,8 @@ jobs:
         working-directory: upstream/src-tauri
         run: cargo test --locked --all-features --target "$TARGET"
       - name: Build the Windows NSIS installer
+        env:
+          VITE_CUSTOM_RELEASE_TAG: ${{ fromJSON(needs.plan.outputs.plan).next.releaseTag }}
         run: pnpm exec tauri build --target "$TARGET" --bundles nsis --config "$(cygpath -am ../config/tauri.windows.json)"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
