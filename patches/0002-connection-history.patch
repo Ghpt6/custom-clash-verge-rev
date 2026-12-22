@@ -1,0 +1,1305 @@
+diff --git a/src/components/connection/connection-detail.tsx b/src/components/connection/connection-detail.tsx
+index 80c3abc3c959a24670a0ddc8adbb6876c8ea522e..d122661a6f7d52e9a23c5a80ffac3f8a76957c32 100644
+--- a/src/components/connection/connection-detail.tsx
++++ b/src/components/connection/connection-detail.tsx
+@@ -18,18 +18,23 @@ import {
+ } from './connection-rule-dialog'
+ 
+ export interface ConnectionDetailRef {
+-  open: (
+-    detail: IConnectionsItem,
+-    closed: boolean,
+-    preferredKind?: ConnectionRuleKind,
+-  ) => void
++  open: (detail: IConnectionsItem, preferredKind?: ConnectionRuleKind) => void
+   close: () => void
+ }
+ 
+-export function ConnectionDetail({ ref }: { ref?: Ref<ConnectionDetailRef> }) {
++export function ConnectionDetail({
++  ref,
++  activeConnections,
++}: {
++  ref?: Ref<ConnectionDetailRef>
++  activeConnections: IConnectionsItem[]
++}) {
+   const [open, setOpen] = useState(false)
+   const [detail, setDetail] = useState<IConnectionsItem | null>(null)
+-  const [closed, setClosed] = useState(false)
++  const current =
++    detail && !detail.closed
++      ? activeConnections.find((item) => item.id === detail.id)
++      : undefined
+   const [preferredKind, setPreferredKind] =
+     useState<ConnectionRuleKind>('domain')
+   const theme = useTheme()
+@@ -40,19 +45,13 @@ export function ConnectionDetail({ ref }: { ref?: Ref<ConnectionDetailRef> }) {
+   const onClose = useCallback(() => {
+     setOpen(false)
+     setDetail(null)
+-    setClosed(false)
+   }, [])
+ 
+   useImperativeHandle(ref, () => ({
+-    open: (
+-      detail: IConnectionsItem,
+-      closed: boolean,
+-      preferredKind = 'domain',
+-    ) => {
++    open: (detail: IConnectionsItem, preferredKind = 'domain') => {
+       if (open) return
+       setOpen(true)
+       setDetail(detail)
+-      setClosed(closed)
+       setPreferredKind(preferredKind)
+     },
+     close: onClose,
+@@ -79,8 +78,8 @@ export function ConnectionDetail({ ref }: { ref?: Ref<ConnectionDetailRef> }) {
+         message={
+           detail ? (
+             <InnerConnectionDetail
+-              data={detail}
+-              closed={closed}
++              data={current ?? detail}
++              closed={!current}
+               preferredKind={preferredKind}
+               onClose={onClose}
+               onAddRule={(target) => {
+@@ -150,11 +149,12 @@ const InnerConnectionDetail = ({
+     },
+     {
+       label: t('connections.components.fields.dlSpeed'),
+-      value: parseTraffic(data.curDownload ?? -1).join(' ') + '/s',
++      value:
++        parseTraffic(closed ? 0 : (data.curDownload ?? -1)).join(' ') + '/s',
+     },
+     {
+       label: t('connections.components.fields.ulSpeed'),
+-      value: parseTraffic(data.curUpload ?? -1).join(' ') + '/s',
++      value: parseTraffic(closed ? 0 : (data.curUpload ?? -1)).join(' ') + '/s',
+     },
+     {
+       label: t('connections.components.fields.chains'),
+diff --git a/src/components/connection/connection-row-item.tsx b/src/components/connection/connection-row-item.tsx
+index 661b8cc3ac4f5a82ed15697e9d77b818d666e5c2..0b6f3cc31f8ad286c011c4cb605e7c176e84cd4c 100644
+--- a/src/components/connection/connection-row-item.tsx
++++ b/src/components/connection/connection-row-item.tsx
+@@ -15,6 +15,7 @@ import type { ConnectionRuleKind } from './connection-rule'
+ interface Props {
+   row: ConnectionRowView
+   closed: boolean
++  showStatus?: boolean
+   onShowDetail: (id: string, preferredKind?: ConnectionRuleKind) => void
+ }
+ 
+@@ -74,7 +75,7 @@ const actionStyle = {
+ } as const
+ 
+ const ConnectionRowItem = memo(
+-  function ConnectionRowItem({ row, closed, onShowDetail }: Props) {
++  function ConnectionRowItem({ row, closed, showStatus, onShowDetail }: Props) {
+     const { t } = useTranslation()
+     const onDelete = useLockFn(async () => closeConnection(row.id))
+     const handleShowDetail = useCallback(
+@@ -88,6 +89,13 @@ const ConnectionRowItem = memo(
+         <div style={contentStyle} onClick={handleShowDetail}>
+           <div style={primaryStyle}>{row.host}</div>
+           <div style={tagsStyle}>
++            {showStatus && (
++              <span style={tagStyle}>
++                {closed
++                  ? t('connections.components.actions.closed')
++                  : t('connections.components.actions.active')}
++              </span>
++            )}
+             <span style={tagStyle}>{row.network}</span>
+             <span style={tagStyle}>{row.type}</span>
+             {row.process && (
+@@ -130,6 +138,7 @@ const ConnectionRowItem = memo(
+   (prev, next) =>
+     prev.row === next.row &&
+     prev.closed === next.closed &&
++    prev.showStatus === next.showStatus &&
+     prev.onShowDetail === next.onShowDetail,
+ )
+ 
+diff --git a/src/components/connection/connection-table.tsx b/src/components/connection/connection-table.tsx
+index 71145bab481debc7c9ecda92806944f851aed736..648d046d4a69fab9f68f9fadc88bc522d1d5932b 100644
+--- a/src/components/connection/connection-table.tsx
++++ b/src/components/connection/connection-table.tsx
+@@ -47,6 +47,7 @@ const reconcileColumnOrder = (
+ }
+ 
+ type ColumnField =
++  | 'status'
+   | 'host'
+   | 'download'
+   | 'upload'
+@@ -130,6 +131,7 @@ const sameStaticConnection = (
+   right: IConnectionsItem,
+ ) =>
+   left.metadata === right.metadata &&
++  left.closed === right.closed &&
+   left.chains === right.chains &&
+   left.rule === right.rule &&
+   left.rulePayload === right.rulePayload &&
+@@ -203,6 +205,8 @@ const getConnectionCellValue = (
+   snapshot: TableRowSnapshot,
+ ) => {
+   switch (field) {
++    case 'status':
++      return Number(!!snapshot.row.closed)
+     case 'host':
+       return snapshot.host
+     case 'download':
+@@ -374,6 +378,7 @@ const RowComponent = memo(
+ 
+ interface Props {
+   connections: IConnectionsItem[]
++  showStatus: boolean
+   onShowDetail: (id: string, preferredKind?: ConnectionRuleKind) => void
+   columnManagerOpen: boolean
+   onCloseColumnManager: () => void
+@@ -382,6 +387,7 @@ interface Props {
+ export const ConnectionTable = (props: Props) => {
+   const {
+     connections,
++    showStatus,
+     onShowDetail: rawOnShowDetail,
+     columnManagerOpen,
+     onCloseColumnManager,
+@@ -518,18 +524,36 @@ export const ConnectionTable = (props: Props) => {
+   } | null>(null)
+ 
+   const visibleColumns = useMemo<DisplayColumn[]>(() => {
+-    return orderedColumns
+-      .filter(
+-        (column) => (columnVisibilityModel?.[column.field] ?? true) !== false,
+-      )
+-      .map((column) => ({
+-        ...column,
+-        size:
+-          resizingColumn?.field === column.field
+-            ? resizingColumn.width
+-            : resolveColumnSize(column, columnWidths?.[column.field]),
+-      }))
+-  }, [columnVisibilityModel, columnWidths, orderedColumns, resizingColumn])
++    const columns: BaseColumn[] = orderedColumns.filter(
++      (column) => (columnVisibilityModel?.[column.field] ?? true) !== false,
++    )
++    if (showStatus) {
++      columns.unshift({
++        field: 'status',
++        headerName: t('connections.components.fields.status'),
++        width: 84,
++        minWidth: 60,
++        cell: (row) =>
++          row.closed
++            ? t('connections.components.actions.closed')
++            : t('connections.components.actions.active'),
++      })
++    }
++    return columns.map((column) => ({
++      ...column,
++      size:
++        resizingColumn?.field === column.field
++          ? resizingColumn.width
++          : resolveColumnSize(column, columnWidths?.[column.field]),
++    }))
++  }, [
++    columnVisibilityModel,
++    columnWidths,
++    orderedColumns,
++    resizingColumn,
++    showStatus,
++    t,
++  ])
+ 
+   const [sorting, setSorting] = useState<SortingState | null>(null)
+   const [viewport, setViewport] = useState({ scrollTop: 0, height: 0 })
+diff --git a/src/components/setting/mods/misc-viewer.tsx b/src/components/setting/mods/misc-viewer.tsx
+index 7d8e55e832d47cd1b4636fc54e0b780369ea83d7..4df7121bcfad94361700430e4ae9489ec6f64d0d 100644
+--- a/src/components/setting/mods/misc-viewer.tsx
++++ b/src/components/setting/mods/misc-viewer.tsx
+@@ -8,10 +8,15 @@ import {
+   TextField,
+ } from '@mui/material'
+ import { useLockFn } from 'ahooks'
+-import { forwardRef, useMemo, useState } from 'react'
++import { forwardRef, useMemo, useRef, useState } from 'react'
+ import { useTranslation } from 'react-i18next'
+ 
+ import { BaseDialog, DialogRef, Switch, TooltipIcon } from '@/components/base'
++import {
++  isClosedConnectionLimit,
++  MAX_CLOSED_LIMIT,
++  useClosedConnectionLimit,
++} from '@/hooks/use-connection-data'
+ import { useVerge } from '@/hooks/use-verge'
+ import { showNotice } from '@/services/notice-service'
+ 
+@@ -87,16 +92,25 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
+ 
+   const [open, setOpen] = useState(false)
+   const [values, setValues] = useState(() => buildInitialValues(null))
++  const [closedLimit, setClosedLimit] = useClosedConnectionLimit()
++  const [limitInput, setLimitInput] = useState(String(closedLimit))
++  const limitRef = useRef<HTMLInputElement>(null)
++  const validLimit = isClosedConnectionLimit(Number(limitInput))
+ 
+   useSettingDialog(ref, 'misc-viewer', open, () => ({
+     open: () => {
+       setOpen(true)
+       setValues(buildInitialValues(verge))
++      setLimitInput(String(closedLimit))
+     },
+     close: () => setOpen(false),
+   }))
+ 
+   const onSave = useLockFn(async () => {
++    if (!validLimit) {
++      limitRef.current?.focus()
++      return
++    }
+     try {
+       await patchVerge({
+         app_log_level: values.appLogLevel,
+@@ -113,6 +127,7 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
+         default_latency_timeout: values.defaultLatencyTimeout,
+         auto_log_clean: values.autoLogClean as any,
+       })
++      setClosedLimit(Number(limitInput))
+       setOpen(false)
+     } catch (err) {
+       showNotice.error(err)
+@@ -228,6 +243,40 @@ export const MiscViewer = forwardRef<DialogRef>((props, ref) => {
+           />
+         </ListItem>
+ 
++        <ListItem
++          data-setting-target="settings.modals.misc.fields.closedConnectionLimit"
++          sx={{ padding: '5px 2px' }}
++        >
++          <ListItemText
++            primary={t('settings.modals.misc.fields.closedConnectionLimit')}
++            sx={{ maxWidth: 'fit-content' }}
++          />
++          <TooltipIcon
++            title={t('settings.modals.misc.tooltips.closedConnectionLimit')}
++            sx={{ opacity: '0.7' }}
++          />
++          <TextField
++            inputRef={limitRef}
++            size="small"
++            type="number"
++            sx={{ width: 140, marginLeft: 'auto' }}
++            value={limitInput}
++            onChange={(e) => setLimitInput(e.target.value)}
++            error={!validLimit}
++            helperText={!validLimit && `1 – ${MAX_CLOSED_LIMIT}`}
++            slotProps={{
++              htmlInput: {
++                'aria-label': t(
++                  'settings.modals.misc.fields.closedConnectionLimit',
++                ),
++                min: 1,
++                max: MAX_CLOSED_LIMIT,
++                step: 1,
++              },
++            }}
++          />
++        </ListItem>
++
+         <ListItem
+           data-setting-target="settings.modals.misc.fields.autoCloseConnections"
+           sx={{ padding: '5px 2px' }}
+diff --git a/src/components/setting/settings-catalog.ts b/src/components/setting/settings-catalog.ts
+index f43f01b4ace0a288d6c9629790fd9b51e53c8017..0d2eba3559dc9068f3e2dd313455ecf21cc03e8d 100644
+--- a/src/components/setting/settings-catalog.ts
++++ b/src/components/setting/settings-catalog.ts
+@@ -478,6 +478,8 @@ const settingsCatalog: readonly SettingEntry[] = [
+     'settings.modals.misc.fields.appLogLevel': 'app log level',
+     'settings.modals.misc.fields.appLogMaxSize': 'app log max size',
+     'settings.modals.misc.fields.appLogMaxCount': 'app log max count',
++    'settings.modals.misc.fields.closedConnectionLimit':
++      'closed connections history limit 连接历史 已关闭连接 上限',
+     'settings.modals.misc.fields.autoCloseConnections':
+       'auto close connections',
+     'settings.modals.misc.fields.autoSwitchSelectorGroup':
+diff --git a/src/hooks/use-connection-data.ts b/src/hooks/use-connection-data.ts
+index 1bcdc86559633a83d71a052a5782481f7e153605..9752244fb32013d5861080bc16d18e60102b9ba8 100644
+--- a/src/hooks/use-connection-data.ts
++++ b/src/hooks/use-connection-data.ts
+@@ -1,7 +1,10 @@
+-import { useCallback, useMemo, useSyncExternalStore } from 'react'
++import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react'
+ import { type ConnectionFrame, MihomoWebSocket } from 'tauri-plugin-mihomo-api'
+ 
+-const MAX_CLOSED_CONNS_NUM = 500
++import { useLocalStorage } from './use-local-storage'
++
++const DEFAULT_CLOSED_LIMIT = 500
++export const MAX_CLOSED_LIMIT = 100_000
+ const CONNECTION_UPDATE_THROTTLE_MS = 500
+ const CONNECTION_RECONNECT_DELAY_MS = 1_000
+ 
+@@ -37,6 +40,7 @@ const initConnSummaryData: ConnectionSummaryData = {
+ }
+ 
+ let connectionData: ConnectionMonitorData = initConnData
++let closedConnectionLimit = DEFAULT_CLOSED_LIMIT
+ let connectionSummary: ConnectionSummaryData = initConnSummaryData
+ let flushTimer: ReturnType<typeof setTimeout> | null = null
+ let pendingMessageData: ConnectionFrame | null = null
+@@ -49,6 +53,32 @@ const notifyConnectionListeners = () => {
+   connectionListeners.forEach((listener) => listener())
+ }
+ 
++export const isClosedConnectionLimit = (value: number) =>
++  Number.isInteger(value) && value >= 1 && value <= MAX_CLOSED_LIMIT
++
++const parseClosedLimit = (raw: string) => {
++  const value = Number(raw)
++  return isClosedConnectionLimit(value) ? value : DEFAULT_CLOSED_LIMIT
++}
++
++export const useClosedConnectionLimit = () => {
++  const [limit, setLimit] = useLocalStorage(
++    'connections-closed-limit',
++    DEFAULT_CLOSED_LIMIT,
++    parseClosedLimit,
++  )
++  useEffect(() => {
++    closedConnectionLimit = limit
++    if (connectionData.closedConnections.length <= limit) return
++    connectionData = {
++      ...connectionData,
++      closedConnections: connectionData.closedConnections.slice(-limit),
++    }
++    notifyConnectionListeners()
++  }, [limit])
++  return [limit, setLimit] as const
++}
++
+ const notifySummaryListeners = () => {
+   summaryListeners.forEach((listener) => listener())
+ }
+@@ -149,7 +179,7 @@ const mergeConnectionSnapshot = (
+ ): ConnectionMonitorData => {
+   const nextConnections = payload.connections ?? []
+   const previousActive = previous.activeConnections ?? []
+-  const previousClosed = previous.closedConnections ?? []
++  let previousClosed = previous.closedConnections ?? []
+   const sameOrder =
+     nextConnections.length === previousActive.length &&
+     nextConnections.every(
+@@ -166,12 +196,15 @@ const mergeConnectionSnapshot = (
+   }
+ 
+   let activeConnections = sameOrder ? previousActive : []
++  const newActiveIds = new Set<string>()
+   for (let i = 0; i < nextConnections.length; i++) {
+     const connection = nextConnections[i]
+     const previousConnection = sameOrder
+       ? previousActive[i]
+       : previousActiveById?.get(connection.id)
+     previousActiveById?.delete(connection.id)
++    if (!previousConnection && previousClosed.length)
++      newActiveIds.add(connection.id)
+     const normalized = normalizeConnection(connection, previousConnection)
+     if (activeConnections[i] === normalized) continue
+     if (activeConnections === previousActive) {
+@@ -180,6 +213,14 @@ const mergeConnectionSnapshot = (
+     activeConnections[i] = normalized
+   }
+ 
++  // A connection missing from a partial snapshot can reappear with the same ID.
++  if (
++    newActiveIds.size &&
++    previousClosed.some((row) => newActiveIds.has(row.id))
++  ) {
++    previousClosed = previousClosed.filter((row) => !newActiveIds.has(row.id))
++  }
++
+   const uploadTotal = payload.uploadTotal ?? 0
+   const downloadTotal = payload.downloadTotal ?? 0
+   if (!previousActiveById?.size) {
+@@ -201,14 +242,14 @@ const mergeConnectionSnapshot = (
+   const removedConnectionCount = previousActiveById.size
+   const dropFromClosed = Math.max(
+     0,
+-    previousClosed.length + removedConnectionCount - MAX_CLOSED_CONNS_NUM,
++    previousClosed.length + removedConnectionCount - closedConnectionLimit,
+   )
+   const closedConnections =
+     dropFromClosed >= previousClosed.length
+       ? []
+       : previousClosed.slice(dropFromClosed)
+ 
+-  const keepFromRemoved = MAX_CLOSED_CONNS_NUM - closedConnections.length
++  const keepFromRemoved = closedConnectionLimit - closedConnections.length
+   let skipRemoved = Math.max(0, removedConnectionCount - keepFromRemoved)
+ 
+   for (let i = 0; i < previousActive.length; i++) {
+@@ -218,7 +259,12 @@ const mergeConnectionSnapshot = (
+       skipRemoved -= 1
+       continue
+     }
+-    closedConnections.push(connection)
++    closedConnections.push({
++      ...connection,
++      closed: true,
++      curUpload: 0,
++      curDownload: 0,
++    })
+   }
+ 
+   return {
+@@ -420,6 +466,7 @@ const clearClosedConnectionData = () => {
+ }
+ 
+ export const useConnectionData = (options?: { enabled?: boolean }) => {
++  useClosedConnectionLimit()
+   const enabled = options?.enabled ?? true
+   const subscribe = useCallback(
+     (listener: ConnectionListener) =>
+diff --git a/src/locales/ar/connections.json b/src/locales/ar/connections.json
+index ad0bd1a91c0adb7d867085e36fa65b86faaae562..1e604e6cff031bcc225dadeca2990948c03f96ff 100644
+--- a/src/locales/ar/connections.json
++++ b/src/locales/ar/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "الحالة",
+       "host": "المضيف",
+       "dlSpeed": "سرعة التنزيل",
+       "ulSpeed": "سرعة الرفع",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "سرعة التنزيل"
+     },
+     "actions": {
++      "all": "الكل",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "إغلاق الاتصال"
+diff --git a/src/locales/ar/settings.json b/src/locales/ar/settings.json
+index 2e3d36bf908aa14a9ecbf68e331f07d922ffef01..7355f95b3f1e00e8116d6e70c30a8363fcddedef 100644
+--- a/src/locales/ar/settings.json
++++ b/src/locales/ar/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "مستوى سجلات التطبيق",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "الحد الأقصى للاتصالات المغلقة",
+         "autoCloseConnections": "إغلاق الاتصالات تلقائيًا",
+         "autoSwitchSelectorGroup": "تبديل مجموعة select تلقائيًا",
+         "autoCheckUpdate": "فحص التحديث تلقائيًا",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "مهلة التأخير الافتراضية"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "تُسجّل الاتصالات في الذاكرة فقط عندما تكون صفحة الاتصالات ظاهرة. عند حفظ حد أقل، تُحذف أقدم السجلات الزائدة فورًا.",
+         "autoCloseConnections": "إنهاء الاتصالات القائمة عند تغيير اختيار مجموعة الوكيل أو وضع الوكيل",
+         "autoSwitchSelectorGroup": "في وضع القواعد، عند اختيار عقدة في مجموعة لا تمر بها حركة القواعد يتم أيضًا تحويل أول مجموعة select تحتوي عليها إلى تلك المجموعة",
+         "enableBuiltinEnhanced": "معالجة توافق ملف التكوين",
+diff --git a/src/locales/de/connections.json b/src/locales/de/connections.json
+index b7d71ac6610d49df8deb56b9aafdca3adaafa006..cc29b7b10d41adf43bbc159303dfe8e0b1c02c22 100644
+--- a/src/locales/de/connections.json
++++ b/src/locales/de/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Status",
+       "host": "Host",
+       "dlSpeed": "Download-Geschwindigkeit",
+       "ulSpeed": "Upload-Geschwindigkeit",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Download-Geschwindigkeit"
+     },
+     "actions": {
++      "all": "Alle",
+       "active": "Aktiv",
+       "closed": "Geschlossen",
+       "closeConnection": "Verbindung schließen"
+diff --git a/src/locales/de/settings.json b/src/locales/de/settings.json
+index 923f1544d559b0f6b088999aada779b850a87cd2..79fce703402433d318183d4b98ce532c539cc7f3 100644
+--- a/src/locales/de/settings.json
++++ b/src/locales/de/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Anwendungs-Protokolliergrad",
+         "appLogMaxSize": "Maximale Größe des Anwendungsprotokolls",
+         "appLogMaxCount": "Maximale Anzahl der Anwendungsprotokolle",
++        "closedConnectionLimit": "Limit für geschlossene Verbindungen",
+         "autoCloseConnections": "Verbindungen automatisch schließen",
+         "autoSwitchSelectorGroup": "Select-Gruppe automatisch umschalten",
+         "autoCheckUpdate": "Automatisch auf Updates prüfen",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Test-Timeout"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Nur bei sichtbarer Verbindungsseite werden Verbindungen erfasst. Die Daten bleiben im Arbeitsspeicher. Ein niedrigeres Limit entfernt beim Speichern sofort die ältesten überzähligen Einträge.",
+         "autoCloseConnections": "Wenn der ausgewählte Knoten in der Proxy-Gruppe oder der Proxy-Modus geändert wird, werden die bestehenden Verbindungen geschlossen.",
+         "autoSwitchSelectorGroup": "Wird im Regelmodus ein Knoten in einer Gruppe gewählt, die kein Regelverkehr erreicht, wechselt auch die erste select-Gruppe, die diese Gruppe enthält, auf diese Gruppe.",
+         "enableBuiltinEnhanced": "Kompatibilitätsbehandlung der Konfigurationsdatei",
+diff --git a/src/locales/en/connections.json b/src/locales/en/connections.json
+index 59b80564840be3070b365505f88ed88ea3942447..f7c0ab2915c7ab7d5c4bbef8894d19b84de40ca8 100644
+--- a/src/locales/en/connections.json
++++ b/src/locales/en/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Status",
+       "host": "Host",
+       "dlSpeed": "DL Speed",
+       "ulSpeed": "UL Speed",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Download Speed"
+     },
+     "actions": {
++      "all": "All",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "Close Connection"
+diff --git a/src/locales/en/settings.json b/src/locales/en/settings.json
+index b369d45c162e6c8eade1d14417fddceee84bb4ba..f1235fb139bee1ec17cadc8acebc21b15599f91f 100644
+--- a/src/locales/en/settings.json
++++ b/src/locales/en/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "App Log Level",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "Closed connection limit",
+         "autoCloseConnections": "Auto Close Connections",
+         "autoSwitchSelectorGroup": "Auto Switch Select Group",
+         "autoCheckUpdate": "Auto Check Update",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Default Latency Timeout"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Connections are recorded only while the Connections page is visible and stored in memory only. Saving a lower limit immediately removes the oldest excess entries.",
+         "autoCloseConnections": "Terminate established connections when the proxy group selection or proxy mode changes",
+         "autoSwitchSelectorGroup": "In rule mode, selecting a node in a group that rule traffic does not reach also switches the first select group containing it to that group",
+         "enableBuiltinEnhanced": "Compatibility handling for the configuration file",
+diff --git a/src/locales/es/connections.json b/src/locales/es/connections.json
+index 8513d7c9c4558dbd63cd5efd0ccffa7e65ca0d42..53da88966a7a9cf01e8a6a8aa860bf973e9c9a55 100644
+--- a/src/locales/es/connections.json
++++ b/src/locales/es/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Estado",
+       "host": "Host",
+       "dlSpeed": "Velocidad de descarga",
+       "ulSpeed": "Velocidad de subida",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Velocidad de descarga"
+     },
+     "actions": {
++      "all": "Todas",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "Cerrar conexión"
+diff --git a/src/locales/es/settings.json b/src/locales/es/settings.json
+index 46aaf579a88acae7d5b66d997dea62d572353bd9..2ee0633256c2dfc85e7e06969e4fdebd57b6af43 100644
+--- a/src/locales/es/settings.json
++++ b/src/locales/es/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Nivel de registro de la aplicación",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "Límite de conexiones cerradas",
+         "autoCloseConnections": "Cerrar conexiones automáticamente",
+         "autoSwitchSelectorGroup": "Cambiar grupo select automáticamente",
+         "autoCheckUpdate": "Comprobar actualizaciones automáticamente",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Tiempo de espera de la prueba de latencia"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Las conexiones se registran en memoria solo cuando la página de conexiones está visible. Al guardar un límite menor, se eliminan de inmediato los registros más antiguos que lo excedan.",
+         "autoCloseConnections": "Cierra las conexiones establecidas cuando se cambia el nodo seleccionado en el grupo de proxy o el modo de proxy.",
+         "autoSwitchSelectorGroup": "En modo de reglas, al elegir un nodo en un grupo al que no llega tráfico de reglas, el primer grupo select que lo contiene también cambia a ese grupo.",
+         "enableBuiltinEnhanced": "Procesamiento de compatibilidad de archivos de configuración",
+diff --git a/src/locales/fa/connections.json b/src/locales/fa/connections.json
+index 631da6cd12917f0da0cc5e91c3059e94c0c779a9..aa3b2cb9552ce12d3c41a585eba62db4520ff070 100644
+--- a/src/locales/fa/connections.json
++++ b/src/locales/fa/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "وضعیت",
+       "host": "میزبان",
+       "dlSpeed": "سرعت دانلود",
+       "ulSpeed": "سرعت بارگذاری",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "سرعت دانلود"
+     },
+     "actions": {
++      "all": "همه",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "بستن اتصال"
+diff --git a/src/locales/fa/settings.json b/src/locales/fa/settings.json
+index 71de8138e6075c25b1a86f2e503af5c58fa18f92..2d8eda665dbda55e0e53523b90055e3f08e17ef9 100644
+--- a/src/locales/fa/settings.json
++++ b/src/locales/fa/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "سطح لاگ برنامه",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "سقف اتصال‌های بسته‌شده",
+         "autoCloseConnections": "بستن خودکار اتصالات",
+         "autoSwitchSelectorGroup": "تغییر خودکار گروه select",
+         "autoCheckUpdate": "بررسی خودکار به‌روزرسانی",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "زمان انتظار تأخیر پیش‌فرض"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "اتصال‌ها فقط هنگام نمایش صفحهٔ اتصال‌ها در حافظه ثبت می‌شوند. با ذخیرهٔ سقف کمتر، قدیمی‌ترین موارد اضافی بلافاصله حذف می‌شوند.",
+         "autoCloseConnections": "اتصالات برقرار شده را هنگام تغییر انتخاب گروه پروکسی یا حالت پروکسی خاتمه دهید",
+         "autoSwitchSelectorGroup": "در حالت قانون، با انتخاب یک گره در گروهی که ترافیک قوانین از آن عبور نمی‌کند، اولین گروه select شامل آن نیز به همان گروه تغییر می‌کند",
+         "enableBuiltinEnhanced": "مدیریت سازگاری برای فایل پیکربندی",
+diff --git a/src/locales/id/connections.json b/src/locales/id/connections.json
+index 0c2722dca361757b901ef0903ed05de3701e360b..30240554d5d5335e24febbc77911ef76179ff0f6 100644
+--- a/src/locales/id/connections.json
++++ b/src/locales/id/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Status",
+       "host": "Host",
+       "dlSpeed": "Kecepatan Unduh",
+       "ulSpeed": "Kecepatan Unggah",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Kecepatan Unduh"
+     },
+     "actions": {
++      "all": "Semua",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "Tutup Koneksi"
+diff --git a/src/locales/id/settings.json b/src/locales/id/settings.json
+index bddfe0dd76a46f82595c1ce1e4f46c8b5edf8e74..f7238018013f62d626af5e9a78c31ebe33fa228e 100644
+--- a/src/locales/id/settings.json
++++ b/src/locales/id/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Tingkat Log Aplikasi",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "Batas koneksi tertutup",
+         "autoCloseConnections": "Tutup Koneksi Otomatis",
+         "autoSwitchSelectorGroup": "Alihkan Grup Select Otomatis",
+         "autoCheckUpdate": "Periksa Pembaruan Otomatis",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Waktu Habis Latensi Default"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Koneksi dicatat di memori hanya saat halaman koneksi terlihat. Menyimpan batas yang lebih rendah akan langsung menghapus entri terlama yang melebihi batas.",
+         "autoCloseConnections": "Hentikan koneksi yang sudah ada saat pemilihan grup proksi atau mode proksi berubah",
+         "autoSwitchSelectorGroup": "Dalam mode aturan, memilih node di grup yang tidak dilalui lalu lintas aturan juga mengalihkan grup select pertama yang memuatnya ke grup tersebut",
+         "enableBuiltinEnhanced": "Penanganan kompatibilitas untuk file konfigurasi",
+diff --git a/src/locales/jp/connections.json b/src/locales/jp/connections.json
+index 375fb277dc8df8bf931afa99f55ff562934c5ace..5e268cf743b99192ee122e28ee9a4d0227ac1b08 100644
+--- a/src/locales/jp/connections.json
++++ b/src/locales/jp/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "状態",
+       "host": "ホスト",
+       "dlSpeed": "ダウンロード速度",
+       "ulSpeed": "アップロード速度",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "ダウンロード速度"
+     },
+     "actions": {
++      "all": "すべて",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "接続を閉じる"
+diff --git a/src/locales/jp/settings.json b/src/locales/jp/settings.json
+index 290ea6b7d4e7500d1686f401b10c5cbf9f0e7ba0..3ec6c043fb1f2e602175470c8d7d6445dff7873f 100644
+--- a/src/locales/jp/settings.json
++++ b/src/locales/jp/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "アプリケーションログレベル",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "終了した接続の保存上限",
+         "autoCloseConnections": "接続を自動的に閉じる",
+         "autoSwitchSelectorGroup": "ノード選択時にグループを連動",
+         "autoCheckUpdate": "自動更新チェック",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "テストタイムアウト時間"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "接続ページを表示している間だけ、接続をメモリに記録します。上限を下げて保存すると、超過分は古いものからすぐに削除されます。",
+         "autoCloseConnections": "プロキシグループで選択されたノードまたはプロキシモードが変更されたときに、既存の接続を閉じます。",
+         "autoSwitchSelectorGroup": "ルールモードで、ルールの通信が通らないグループのノードを選択すると、そのグループを含む最初の select グループも当該グループに切り替えます。",
+         "enableBuiltinEnhanced": "設定ファイルの互換性処理",
+diff --git a/src/locales/ko/connections.json b/src/locales/ko/connections.json
+index 08d78156e4ca7a1d632693560d187c76b4ac4407..7f04d38bc382e520bb5d920ddd6a628830822020 100644
+--- a/src/locales/ko/connections.json
++++ b/src/locales/ko/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "상태",
+       "host": "호스트",
+       "dlSpeed": "다운로드 속도",
+       "ulSpeed": "업로드 속도",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "다운로드 속도"
+     },
+     "actions": {
++      "all": "전체",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "연결 닫기"
+diff --git a/src/locales/ko/settings.json b/src/locales/ko/settings.json
+index 1a9d3264a27fad21f6cc5c48545e241729d718d3..2f24ac13b5c1879285b2ec87083673ca3c7eab09 100644
+--- a/src/locales/ko/settings.json
++++ b/src/locales/ko/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "앱 로그 레벨",
+         "appLogMaxSize": "앱 로그 최대 크기",
+         "appLogMaxCount": "앱 로그 최대 개수",
++        "closedConnectionLimit": "종료된 연결 보관 한도",
+         "autoCloseConnections": "연결 자동 종료",
+         "autoSwitchSelectorGroup": "노드 선택 시 그룹 연동",
+         "autoCheckUpdate": "업데이트 자동 확인",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "기본 지연 제한시간"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "연결 페이지가 표시되는 동안에만 연결을 메모리에 기록합니다. 한도를 낮추고 저장하면 초과한 항목이 오래된 순서대로 즉시 삭제됩니다.",
+         "autoCloseConnections": "프록시 그룹 선택 또는 프록시 모드 변경 시 기존 연결을 종료합니다",
+         "autoSwitchSelectorGroup": "규칙 모드에서 규칙 트래픽이 지나지 않는 그룹의 노드를 선택하면 해당 그룹을 포함하는 첫 번째 select 그룹도 그 그룹으로 전환합니다",
+         "enableBuiltinEnhanced": "구성 파일에 대한 호환성 처리를 수행합니다",
+diff --git a/src/locales/pt/connections.json b/src/locales/pt/connections.json
+index 73f6f9e8f81fee93f89e3db684b89f683c47789e..056f9c9ba60be86cf98919d281b071ed55445c93 100644
+--- a/src/locales/pt/connections.json
++++ b/src/locales/pt/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Status",
+       "host": "Host",
+       "dlSpeed": "Vel. de download",
+       "ulSpeed": "Vel. de upload",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Velocidade de download"
+     },
+     "actions": {
++      "all": "Todas",
+       "active": "Ativas",
+       "closed": "Fechadas",
+       "closeConnection": "Fechar conexão"
+diff --git a/src/locales/pt/settings.json b/src/locales/pt/settings.json
+index 011d76621a47e119603df835f86a75bad06ff4b9..9c4601246cf0abdd0acb7e86388c7c23572e86b7 100644
+--- a/src/locales/pt/settings.json
++++ b/src/locales/pt/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Nível de Log do Aplicativo",
+         "appLogMaxSize": "Tamanho Máximo do Log do Aplicativo",
+         "appLogMaxCount": "Quantidade Máxima de Logs do Aplicativo",
++        "closedConnectionLimit": "Limite de conexões fechadas",
+         "autoCloseConnections": "Fechar Conexões Automaticamente",
+         "autoSwitchSelectorGroup": "Alternar Grupo Select Automaticamente",
+         "autoCheckUpdate": "Verificar Atualizações Automaticamente",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Tempo Limite de Latência Padrão"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "As conexões são registradas na memória apenas quando a página de conexões está visível. Salvar um limite menor remove imediatamente os registros mais antigos que excedem o limite.",
+         "autoCloseConnections": "Encerra as conexões estabelecidas quando a seleção do grupo de proxy ou o modo de proxy muda",
+         "autoSwitchSelectorGroup": "No modo de regras, ao escolher um nó em um grupo que o tráfego das regras não alcança, o primeiro grupo select que o contém também muda para esse grupo",
+         "enableBuiltinEnhanced": "Tratamento de compatibilidade para o arquivo de configuração",
+diff --git a/src/locales/ru/connections.json b/src/locales/ru/connections.json
+index e7e7ff3e3bf8ae5c84b2309b48a35237872e2eed..c1dd1e22f76c8c6b463cdd84c65ee862928920aa 100644
+--- a/src/locales/ru/connections.json
++++ b/src/locales/ru/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Статус",
+       "host": "Хост",
+       "dlSpeed": "Скорость скачивания",
+       "ulSpeed": "Скорость загрузки",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Скорость скачивания"
+     },
+     "actions": {
++      "all": "Все",
+       "active": "Активные",
+       "closed": "Закрытые",
+       "closeConnection": "Закрыть соединение"
+diff --git a/src/locales/ru/settings.json b/src/locales/ru/settings.json
+index 2d342a7ebacf4397298c32b52c87c4e1cddcbbf7..321ca9981ee10c689258ea9ca9bb13c33f9f81f8 100644
+--- a/src/locales/ru/settings.json
++++ b/src/locales/ru/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Уровень журнала приложения",
+         "appLogMaxSize": "Максимальный размер журнала приложения",
+         "appLogMaxCount": "Максимальное количество файлов журнала",
++        "closedConnectionLimit": "Лимит закрытых соединений",
+         "autoCloseConnections": "Автоматическое закрытие соединений",
+         "autoSwitchSelectorGroup": "Автопереключение группы select",
+         "autoCheckUpdate": "Автоматическая проверка обновлений",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Таймаут задержки по умолчанию"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Соединения записываются в память только при просмотре страницы соединений. При сохранении меньшего лимита лишние старые записи сразу удаляются.",
+         "autoCloseConnections": "Закрывать установленные соединения при изменении выбора группы прокси или режима прокси",
+         "autoSwitchSelectorGroup": "В режиме правил при выборе узла в группе, через которую не идёт трафик правил, первая группа select, содержащая эту группу, также переключается на неё",
+         "enableBuiltinEnhanced": "Обработка совместимости для файла конфигурации",
+diff --git a/src/locales/tr/connections.json b/src/locales/tr/connections.json
+index 5f9d2f3724ec3244d1e1e57c7146f484bb66e6ed..667d2ac9bb2d540e93cceb6c64f63ee341e6b19f 100644
+--- a/src/locales/tr/connections.json
++++ b/src/locales/tr/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Durum",
+       "host": "Ana Bilgisayar",
+       "dlSpeed": "İndirme Hızı",
+       "ulSpeed": "Yükleme Hızı",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "İndirme Hızı"
+     },
+     "actions": {
++      "all": "Tümü",
+       "active": "Etkin",
+       "closed": "Kapatılan",
+       "closeConnection": "Bağlantıyı Kapat"
+diff --git a/src/locales/tr/settings.json b/src/locales/tr/settings.json
+index 8a3b77e14941fad8bd05a28388979308400953b4..26ead0ac4892ca5f8e4a94d9ddb46cb8045759c5 100644
+--- a/src/locales/tr/settings.json
++++ b/src/locales/tr/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Uygulama Günlük Seviyesi",
+         "appLogMaxSize": "Uygulama Günlüğü En Büyük Boyutu",
+         "appLogMaxCount": "Uygulama Günlüğü En Fazla Dosya Sayısı",
++        "closedConnectionLimit": "Kapalı bağlantı sınırı",
+         "autoCloseConnections": "Bağlantıları Otomatik Kapat",
+         "autoSwitchSelectorGroup": "Select Grubunu Otomatik Değiştir",
+         "autoCheckUpdate": "Otomatik Güncelleme Kontrolü",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Varsayılan Gecikme Zaman Aşımı"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Bağlantılar yalnızca bağlantılar sayfası görünürken belleğe kaydedilir. Daha düşük bir sınır kaydedildiğinde sınırı aşan en eski kayıtlar hemen silinir.",
+         "autoCloseConnections": "Vekil grup seçimi veya vekil modu değiştiğinde kurulan bağlantıları sonlandır",
+         "autoSwitchSelectorGroup": "Kural modunda, kural trafiğinin ulaşmadığı bir grupta düğüm seçildiğinde, bu grubu içeren ilk select grubu da o gruba geçer",
+         "enableBuiltinEnhanced": "Yapılandırma dosyası için uyumluluk işleme",
+diff --git a/src/locales/tt/connections.json b/src/locales/tt/connections.json
+index 39a84800bf0b06b3b00bb146c9de06bdd8bc8407..f8e9dd52edf962ff5f8fceed10ab8cf47545b41f 100644
+--- a/src/locales/tt/connections.json
++++ b/src/locales/tt/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Хәл",
+       "host": "Хост",
+       "dlSpeed": "Йөкләү тизл.",
+       "ulSpeed": "Чыгару тизл.",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Йөкләү тизлеге"
+     },
+     "actions": {
++      "all": "Барысы",
+       "active": "Active",
+       "closed": "Closed",
+       "closeConnection": "Тоташуны ябу"
+diff --git a/src/locales/tt/settings.json b/src/locales/tt/settings.json
+index bf73263ab87e9d37ef9c32b39c27113c3de1cc7f..bb88031cafe39667f6c0153fc3127c8f3e2b2dc1 100644
+--- a/src/locales/tt/settings.json
++++ b/src/locales/tt/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Кушымта журналы дәрәҗәсе",
+         "appLogMaxSize": "App Log Max Size",
+         "appLogMaxCount": "App Log Max Count",
++        "closedConnectionLimit": "Ябылган тоташулар чикләве",
+         "autoCloseConnections": "Тоташуларны автоматик ябу",
+         "autoSwitchSelectorGroup": "Select төркемен автоматик күчерү",
+         "autoCheckUpdate": "Яңартуларны автоматик тикшерү",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Тоткарлануның стандарт таймауты"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Тоташулар бите күренгәндә генә тоташулар хәтергә языла. Чикләүне киметеп саклаганда, артык язмалар иң искеләреннән башлап шунда ук бетерелә.",
+         "autoCloseConnections": "Прокси төркеме яисә режимын үзгәрткәндә актив тоташуларны өзү",
+         "autoSwitchSelectorGroup": "Кагыйдәләр режимында кагыйдәләр трафигы үтми торган төркемдә төен сайлаганда, аны эченә алган беренче select төркеме дә шул төркемгә күчә",
+         "enableBuiltinEnhanced": "Конфигурация файлы белән туры килә торган өстәмә оптимизация",
+diff --git a/src/locales/vi/connections.json b/src/locales/vi/connections.json
+index c40fccbfa4bf62905c3fa0c5cca5d140150534af..41e6a14b03d0d10fbbb474df2429592872a8aae7 100644
+--- a/src/locales/vi/connections.json
++++ b/src/locales/vi/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "Trạng thái",
+       "host": "Máy chủ",
+       "dlSpeed": "Tốc độ tải về",
+       "ulSpeed": "Tốc độ tải lên",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "Tốc độ tải về"
+     },
+     "actions": {
++      "all": "Tất cả",
+       "active": "Đang hoạt động",
+       "closed": "Đã đóng",
+       "closeConnection": "Đóng kết nối"
+diff --git a/src/locales/vi/settings.json b/src/locales/vi/settings.json
+index 5dc2fa9e54bbfe5b55128cda1e3697bb840981f5..e0406ec2635982936b06d19e451ff30708f3467a 100644
+--- a/src/locales/vi/settings.json
++++ b/src/locales/vi/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "Mức nhật ký ứng dụng",
+         "appLogMaxSize": "Kích thước tối đa nhật ký ứng dụng",
+         "appLogMaxCount": "Số tệp nhật ký tối đa",
++        "closedConnectionLimit": "Giới hạn kết nối đã đóng",
+         "autoCloseConnections": "Tự động đóng kết nối",
+         "autoSwitchSelectorGroup": "Tự chuyển nhóm Select",
+         "autoCheckUpdate": "Tự động kiểm tra cập nhật",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "Thời gian chờ độ trễ mặc định"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "Chỉ ghi nhận kết nối vào bộ nhớ khi trang kết nối hiển thị. Khi lưu giới hạn thấp hơn, các mục cũ nhất vượt quá giới hạn sẽ bị xóa ngay.",
+         "autoCloseConnections": "Chấm dứt các kết nối đã thiết lập khi thay đổi lựa chọn nhóm proxy hoặc chế độ proxy",
+         "autoSwitchSelectorGroup": "Ở chế độ quy tắc, khi chọn một node thuộc nhóm mà lưu lượng theo quy tắc không đi qua, nhóm Select đầu tiên chứa node đó cũng sẽ được chuyển sang nhóm ấy",
+         "enableBuiltinEnhanced": "Xử lý tương thích cho tệp cấu hình",
+diff --git a/src/locales/zh/connections.json b/src/locales/zh/connections.json
+index c81584a7657de2d79db886e98a53bb5069b5c623..30091936aa252380f4b8087702ea31ee1336a350 100644
+--- a/src/locales/zh/connections.json
++++ b/src/locales/zh/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "状态",
+       "host": "主机",
+       "dlSpeed": "下载速度",
+       "ulSpeed": "上传速度",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "下载速度"
+     },
+     "actions": {
++      "all": "全部",
+       "active": "活跃",
+       "closed": "已关闭",
+       "closeConnection": "关闭连接"
+diff --git a/src/locales/zh/settings.json b/src/locales/zh/settings.json
+index 5aaaa236f88b0db823df4566adc1a0251fc9b85e..3993e3e266ca7a239c2deae7c55b5a2b36203d1b 100644
+--- a/src/locales/zh/settings.json
++++ b/src/locales/zh/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "应用日志等级",
+         "appLogMaxSize": "应用日志最大大小",
+         "appLogMaxCount": "应用日志最大数量",
++        "closedConnectionLimit": "已关闭连接保留上限",
+         "autoCloseConnections": "自动关闭连接",
+         "autoSwitchSelectorGroup": "选择节点时联动代理组",
+         "autoCheckUpdate": "自动检查更新",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "测试超时时间"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "仅在「连接」页可见时记录，记录只保存在内存中。保存较小的上限会立即移除超出的旧记录。",
+         "autoCloseConnections": "当代理组选中节点或代理模式变动时，关闭已建立的连接",
+         "autoSwitchSelectorGroup": "规则模式下，在规则流量未经过的代理组中选择节点时，将首个包含该组的 select 代理组切换到该组",
+         "enableBuiltinEnhanced": "配置文件的兼容性处理",
+diff --git a/src/locales/zhtw/connections.json b/src/locales/zhtw/connections.json
+index fd3a67849b13d32cd6854dbc0c9b9990f49bfa9e..373a25e7ffa7b481708d6054908dc13d4aaa8332 100644
+--- a/src/locales/zhtw/connections.json
++++ b/src/locales/zhtw/connections.json
+@@ -4,6 +4,7 @@
+   },
+   "components": {
+     "fields": {
++      "status": "狀態",
+       "host": "主機",
+       "dlSpeed": "下載速度",
+       "ulSpeed": "上傳速度",
+@@ -22,6 +23,7 @@
+       "downloadSpeed": "下載速度"
+     },
+     "actions": {
++      "all": "全部",
+       "active": "活躍",
+       "closed": "已關閉",
+       "closeConnection": "關閉連線"
+diff --git a/src/locales/zhtw/settings.json b/src/locales/zhtw/settings.json
+index 7e56437b73e82b0c72ba5f7c9d3807d31641fb2c..06f2aa8534397c3e291e257028059f4360709eb5 100644
+--- a/src/locales/zhtw/settings.json
++++ b/src/locales/zhtw/settings.json
+@@ -410,6 +410,7 @@
+         "appLogLevel": "應用程式日誌等級",
+         "appLogMaxSize": "應用程式日誌最大大小",
+         "appLogMaxCount": "應用程式日誌最大數量",
++        "closedConnectionLimit": "已關閉連線保留上限",
+         "autoCloseConnections": "自動關閉連線",
+         "autoSwitchSelectorGroup": "選擇節點時聯動代理組",
+         "autoCheckUpdate": "自動檢查更新",
+@@ -422,6 +423,7 @@
+         "defaultLatencyTimeout": "測試逾時"
+       },
+       "tooltips": {
++        "closedConnectionLimit": "僅在「連線」頁面可見時記錄，記錄只保留在記憶體中。儲存較低的上限會立即移除超出的舊記錄。",
+         "autoCloseConnections": "當代理組選中節點或代理模式變動時，關閉已建立的連線",
+         "autoSwitchSelectorGroup": "規則模式下，在規則流量未經過的代理組中選擇節點時，將首個包含該組的 select 代理組切換到該組",
+         "enableBuiltinEnhanced": "配置檔案的相容性處理",
+diff --git a/src/pages/connections.tsx b/src/pages/connections.tsx
+index a7d8c5a1df2559df0e631e8bd054adce73c43bf6..79a28de02e2e20e5f4ac73591b856ea7cae58978 100644
+--- a/src/pages/connections.tsx
++++ b/src/pages/connections.tsx
+@@ -71,6 +71,7 @@ const ORDER_OPTIONS = [
+ type OrderKey = (typeof ORDER_OPTIONS)[number]['id']
+ 
+ type NetworkFilter = 'all' | 'tcp' | 'udp'
++type ConnectionTab = 'all' | 'active' | 'closed'
+ 
+ let savedNetworkFilter: NetworkFilter = 'all'
+ 
+@@ -82,7 +83,6 @@ const orderFunctionMap = ORDER_OPTIONS.reduce<Record<OrderKey, OrderFunc>>(
+   {} as Record<OrderKey, OrderFunc>,
+ )
+ 
+-const EMPTY_CONNECTIONS: IConnectionsItem[] = []
+ const ConnectionsPage = () => {
+   const { t } = useTranslation()
+   const pageVisible = useVisibility()
+@@ -92,9 +92,8 @@ const ConnectionsPage = () => {
+   const [networkFilter, setNetworkFilter] =
+     useState<NetworkFilter>(savedNetworkFilter)
+   const hasFilter = networkFilter !== 'all'
+-  const [connectionsType, setConnectionsType] = useState<'active' | 'closed'>(
+-    'active',
+-  )
++  const [connectionsType, setConnectionsType] =
++    useState<ConnectionTab>('active')
+ 
+   const {
+     response: { data: connections },
+@@ -110,10 +109,12 @@ const ConnectionsPage = () => {
+ 
+   const [isColumnManagerOpen, setIsColumnManagerOpen] = useState(false)
+ 
+-  const selectedConnections =
+-    connectionsType === 'active'
+-      ? (connections?.activeConnections ?? EMPTY_CONNECTIONS)
+-      : (connections?.closedConnections ?? EMPTY_CONNECTIONS)
++  const { activeConnections, closedConnections } = connections
++  const selectedConnections = useMemo(() => {
++    if (connectionsType === 'all')
++      return activeConnections.concat(closedConnections)
++    return connectionsType === 'active' ? activeConnections : closedConnections
++  }, [activeConnections, closedConnections, connectionsType])
+ 
+   const filterConn = useMemo(() => {
+     const orderFunc = orderFunctionMap[curOrderOpt]
+@@ -146,11 +147,9 @@ const ConnectionsPage = () => {
+   const detailRef = useRef<ConnectionDetailRef>(null!)
+   const filterConnRef = useRef(filterConn)
+   filterConnRef.current = filterConn
+-  const connectionsTypeRef = useRef(connectionsType)
+-  connectionsTypeRef.current = connectionsType
+ 
+   const selectConnectionsType = useCallback(
+-    (type: 'active' | 'closed') => {
++    (type: ConnectionTab) => {
+       if (type === connectionsType) return
+       detailRef.current?.close()
+       setIsColumnManagerOpen(false)
+@@ -163,11 +162,7 @@ const ConnectionsPage = () => {
+     (id: string, preferredKind: ConnectionRuleKind = 'domain') => {
+       const connection = filterConnRef.current.find((item) => item.id === id)
+       if (connection) {
+-        detailRef.current?.open(
+-          connection,
+-          connectionsTypeRef.current === 'closed',
+-          preferredKind,
+-        )
++        detailRef.current?.open(connection, preferredKind)
+       }
+     },
+     [],
+@@ -239,6 +234,7 @@ const ConnectionsPage = () => {
+           mx: '10px',
+           minHeight: '36px',
+           display: 'flex',
++          flexWrap: 'wrap',
+           alignItems: 'center',
+           gap: 1,
+           userSelect: 'text',
+@@ -247,22 +243,33 @@ const ConnectionsPage = () => {
+           zIndex: 2,
+         }}
+       >
+-        <ButtonGroup sx={{ mr: 1, flexBasis: 'content' }}>
++        <ButtonGroup sx={{ mr: 1, flexBasis: 'content', whiteSpace: 'nowrap' }}>
++          <Button
++            size="small"
++            aria-pressed={connectionsType === 'all'}
++            variant={connectionsType === 'all' ? 'contained' : 'outlined'}
++            onClick={() => selectConnectionsType('all')}
++          >
++            {t('connections.components.actions.all')}{' '}
++            {activeConnections.length + closedConnections.length}
++          </Button>
+           <Button
+             size="small"
++            aria-pressed={connectionsType === 'active'}
+             variant={connectionsType === 'active' ? 'contained' : 'outlined'}
+             onClick={() => selectConnectionsType('active')}
+           >
+             {t('connections.components.actions.active')}{' '}
+-            {connections?.activeConnections.length}
++            {activeConnections.length}
+           </Button>
+           <Button
+             size="small"
++            aria-pressed={connectionsType === 'closed'}
+             variant={connectionsType === 'closed' ? 'contained' : 'outlined'}
+             onClick={() => selectConnectionsType('closed')}
+           >
+             {t('connections.components.actions.closed')}{' '}
+-            {connections?.closedConnections.length}
++            {closedConnections.length}
+           </Button>
+         </ButtonGroup>
+         {!isTableLayout && (
+@@ -297,7 +304,7 @@ const ConnectionsPage = () => {
+         </BaseStyledSelect>
+         <Box
+           sx={{
+-            flex: 1,
++            flex: '1 1 180px',
+             display: 'flex',
+             alignItems: 'center',
+             '& > *': {
+@@ -330,6 +337,7 @@ const ConnectionsPage = () => {
+       ) : isTableLayout ? (
+         <ConnectionTable
+           connections={filterConn}
++          showStatus={connectionsType === 'all'}
+           onShowDetail={showDetailById}
+           columnManagerOpen={isColumnManagerOpen}
+           onCloseColumnManager={() => setIsColumnManagerOpen(false)}
+@@ -342,7 +350,8 @@ const ConnectionsPage = () => {
+           renderItem={(i) => (
+             <VisibleConnectionRowItem
+               connection={filterConn[i]}
+-              closed={connectionsType === 'closed'}
++              closed={!!filterConn[i].closed}
++              showStatus={connectionsType === 'all'}
+               onShowDetail={showDetailById}
+             />
+           )}
+@@ -354,7 +363,7 @@ const ConnectionsPage = () => {
+           }}
+         />
+       )}
+-      <ConnectionDetail ref={detailRef} />
++      <ConnectionDetail ref={detailRef} activeConnections={activeConnections} />
+       <Zoom
+         in={connectionsType === 'closed' && filterConn.length > 0}
+         unmountOnExit
+diff --git a/src/types/generated/i18n-keys.ts b/src/types/generated/i18n-keys.ts
+index 0cd5edaf43958251389f6da4177762e37bd89c91..fc03e315205e66d727dcf30097d25e0805c95d3a 100644
+--- a/src/types/generated/i18n-keys.ts
++++ b/src/types/generated/i18n-keys.ts
+@@ -3,6 +3,7 @@
+ 
+ export const translationKeys = [
+   'connections.page.title',
++  'connections.components.fields.status',
+   'connections.components.fields.host',
+   'connections.components.fields.dlSpeed',
+   'connections.components.fields.ulSpeed',
+@@ -17,6 +18,7 @@ export const translationKeys = [
+   'connections.components.order.default',
+   'connections.components.order.uploadSpeed',
+   'connections.components.order.downloadSpeed',
++  'connections.components.actions.all',
+   'connections.components.actions.active',
+   'connections.components.actions.closed',
+   'connections.components.actions.closeConnection',
+@@ -688,6 +690,7 @@ export const translationKeys = [
+   'settings.modals.misc.fields.appLogLevel',
+   'settings.modals.misc.fields.appLogMaxSize',
+   'settings.modals.misc.fields.appLogMaxCount',
++  'settings.modals.misc.fields.closedConnectionLimit',
+   'settings.modals.misc.fields.autoCloseConnections',
+   'settings.modals.misc.fields.autoSwitchSelectorGroup',
+   'settings.modals.misc.fields.autoCheckUpdate',
+@@ -698,6 +701,7 @@ export const translationKeys = [
+   'settings.modals.misc.fields.autoDelayDetectionInterval',
+   'settings.modals.misc.fields.defaultLatencyTest',
+   'settings.modals.misc.fields.defaultLatencyTimeout',
++  'settings.modals.misc.tooltips.closedConnectionLimit',
+   'settings.modals.misc.tooltips.autoCloseConnections',
+   'settings.modals.misc.tooltips.autoSwitchSelectorGroup',
+   'settings.modals.misc.tooltips.enableBuiltinEnhanced',
+diff --git a/src/types/generated/i18n-resources.ts b/src/types/generated/i18n-resources.ts
+index 2ee1271588f3211c17c1388232c00af1703cbef5..ba2a3b0cfa0d411f284e5aa5d22484645a7e6f55 100644
+--- a/src/types/generated/i18n-resources.ts
++++ b/src/types/generated/i18n-resources.ts
+@@ -7,6 +7,7 @@ export interface TranslationResources {
+       components: {
+         actions: {
+           active: string
++          all: string
+           closeConnection: string
+           closed: string
+         }
+@@ -23,6 +24,7 @@ export interface TranslationResources {
+           process: string
+           rule: string
+           source: string
++          status: string
+           time: string
+           type: string
+           ulSpeed: string
+@@ -1163,6 +1165,7 @@ export interface TranslationResources {
+             autoDelayDetectionInterval: string
+             autoLogClean: string
+             autoSwitchSelectorGroup: string
++            closedConnectionLimit: string
+             defaultLatencyTest: string
+             defaultLatencyTimeout: string
+             enableBuiltinEnhanced: string
+@@ -1182,6 +1185,7 @@ export interface TranslationResources {
+             autoCloseConnections: string
+             autoDelayDetection: string
+             autoSwitchSelectorGroup: string
++            closedConnectionLimit: string
+             defaultLatencyTest: string
+             enableBuiltinEnhanced: string
+           }
+diff --git a/src/types/global.d.ts b/src/types/global.d.ts
+index c34125bc7cc1e0497aa6b590e34fc33d6ef1d755..79cced3963f840c9fc8097e12ca3620c6b4ca843 100644
+--- a/src/types/global.d.ts
++++ b/src/types/global.d.ts
+@@ -149,6 +149,7 @@ interface IClashLog {
+ 
+ interface IConnectionsItem {
+   id: string
++  closed?: boolean
+   metadata: {
+     network: string
+     type: string
