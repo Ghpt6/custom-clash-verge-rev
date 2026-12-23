@@ -1,0 +1,423 @@
+diff --git a/src/components/connection/connection-row-view.test.ts b/src/components/connection/connection-row-view.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..d5e01c8adefc7359600269e30ee65afcb9a3c6bf
+--- /dev/null
++++ b/src/components/connection/connection-row-view.test.ts
+@@ -0,0 +1,21 @@
++import { expect, it } from 'vitest'
++
++import { summarizeConnectionTraffic } from './connection-row-view'
++
++it('groups bytes by the final outbound, ignoring group names and partial matches', () => {
++  const totals = summarizeConnectionTraffic([
++    { chains: ['DIRECT'], upload: 1, download: 10 },
++    { chains: ['DIRECT', 'Auto'], upload: 2, download: 20 },
++    { chains: ['Node', 'DIRECT'], upload: 4, download: 40 },
++    { chains: ['DIRECT-1'], upload: 8, download: 80 },
++    { chains: [], upload: 16, download: 160 },
++  ])
++  expect(totals).toEqual({
++    direct: { upload: 3, download: 30 },
++    nonDirect: { upload: 28, download: 280 },
++  })
++  expect(summarizeConnectionTraffic([])).toEqual({
++    direct: { upload: 0, download: 0 },
++    nonDirect: { upload: 0, download: 0 },
++  })
++})
+diff --git a/src/components/connection/connection-row-view.ts b/src/components/connection/connection-row-view.ts
+index d5532ee3deecf44be92245acf9778bdc46145d60..afdccbbc92f7877acc686fba652c2841b329cb91 100644
+--- a/src/components/connection/connection-row-view.ts
++++ b/src/components/connection/connection-row-view.ts
+@@ -46,6 +46,23 @@ export const formatConnectionChains = (chains: string[]) => {
+   return value
+ }
+ 
++export const summarizeConnectionTraffic = (
++  connections: readonly Pick<
++    IConnectionsItem,
++    'chains' | 'upload' | 'download'
++  >[],
++) => {
++  const direct = { upload: 0, download: 0 }
++  const nonDirect = { upload: 0, download: 0 }
++  for (const { chains, upload, download } of connections) {
++    // Mihomo lists the final outbound first, before any policy groups.
++    const target = chains[0] === 'DIRECT' ? direct : nonDirect
++    target.upload += upload
++    target.download += download
++  }
++  return { direct, nonDirect }
++}
++
+ export const getConnectionDestination = (connection: IConnectionsItem) => {
+   const { metadata } = connection
+   return metadata.destinationIP
+diff --git a/src/components/connection/connection-traffic-stats.tsx b/src/components/connection/connection-traffic-stats.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..950544d053c194444452721451380235cbe39a88
+--- /dev/null
++++ b/src/components/connection/connection-traffic-stats.tsx
+@@ -0,0 +1,88 @@
++import { Box } from '@mui/material'
++import { useMemo } from 'react'
++import { useTranslation } from 'react-i18next'
++
++import {
++  formatConnectionTraffic,
++  summarizeConnectionTraffic,
++} from './connection-row-view'
++
++const formatBytes = (bytes: number) =>
++  bytes === 0 ? '0 B' : formatConnectionTraffic(bytes)
++
++export const ConnectionTrafficStats = ({
++  connections,
++}: {
++  connections: readonly IConnectionsItem[]
++}) => {
++  const { t } = useTranslation()
++  const totals = useMemo(
++    () => summarizeConnectionTraffic(connections),
++    [connections],
++  )
++
++  return (
++    <Box
++      sx={{
++        display: 'flex',
++        flexWrap: 'wrap',
++        flexShrink: 0,
++        mx: '10px',
++        my: 0.5,
++        gap: '1px',
++        fontSize: 13,
++        fontVariantNumeric: 'tabular-nums',
++        color: 'text.primary',
++        userSelect: 'text',
++      }}
++    >
++      {(['direct', 'nonDirect'] as const).map((kind) => {
++        const { upload, download } = totals[kind]
++        const color = kind === 'direct' ? 'success' : 'primary'
++        return (
++          <Box
++            key={kind}
++            sx={{
++              flex: '1 1 316px',
++              display: 'flex',
++              alignItems: 'baseline',
++              justifyContent: 'space-evenly',
++              flexWrap: 'wrap',
++              columnGap: 1,
++              px: 1,
++              py: 0.75,
++              bgcolor: 'background.paper',
++              whiteSpace: 'nowrap',
++              '& > span': { opacity: 0.75 },
++            }}
++          >
++            <Box
++              component="strong"
++              sx={({ palette }) => ({
++                color:
++                  palette[color][palette.mode === 'light' ? 'dark' : 'light'],
++              })}
++            >
++              {kind === 'direct'
++                ? 'DIRECT'
++                : t('connections.components.traffic.nonDirect')}
++            </Box>
++            <Box
++              component="strong"
++              title={t('connections.components.traffic.total')}
++              sx={{ fontSize: 15 }}
++            >
++              {formatBytes(upload + download)}
++            </Box>
++            <span title={t('shared.labels.uploaded')}>
++              ↑ {formatBytes(upload)}
++            </span>
++            <span title={t('shared.labels.downloaded')}>
++              ↓ {formatBytes(download)}
++            </span>
++          </Box>
++        )
++      })}
++    </Box>
++  )
++}
+diff --git a/src/locales/ar/connections.json b/src/locales/ar/connections.json
+index 1e604e6cff031bcc225dadeca2990948c03f96ff..797723a27ea8db58dd7ad6cb346809e36fb2cd35 100644
+--- a/src/locales/ar/connections.json
++++ b/src/locales/ar/connections.json
+@@ -3,6 +3,10 @@
+     "title": "الاتصالات"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "غير DIRECT",
++      "total": "الإجمالي"
++    },
+     "fields": {
+       "status": "الحالة",
+       "host": "المضيف",
+diff --git a/src/locales/de/connections.json b/src/locales/de/connections.json
+index cc29b7b10d41adf43bbc159303dfe8e0b1c02c22..0c7e85e561c5b4b3604871b25be8c7194460634c 100644
+--- a/src/locales/de/connections.json
++++ b/src/locales/de/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Verbindungen"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Nicht DIRECT",
++      "total": "Gesamt"
++    },
+     "fields": {
+       "status": "Status",
+       "host": "Host",
+diff --git a/src/locales/en/connections.json b/src/locales/en/connections.json
+index f7c0ab2915c7ab7d5c4bbef8894d19b84de40ca8..bfdcc9f20ce08d239a36f885bd850577c9ed1439 100644
+--- a/src/locales/en/connections.json
++++ b/src/locales/en/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Connections"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Non-DIRECT",
++      "total": "Total"
++    },
+     "fields": {
+       "status": "Status",
+       "host": "Host",
+diff --git a/src/locales/es/connections.json b/src/locales/es/connections.json
+index 53da88966a7a9cf01e8a6a8aa860bf973e9c9a55..11defb6da022eb9b13b28dd63853043be2054074 100644
+--- a/src/locales/es/connections.json
++++ b/src/locales/es/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Conexiones"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "No DIRECT",
++      "total": "Total"
++    },
+     "fields": {
+       "status": "Estado",
+       "host": "Host",
+diff --git a/src/locales/fa/connections.json b/src/locales/fa/connections.json
+index aa3b2cb9552ce12d3c41a585eba62db4520ff070..7d4e42e36273f08195e2cfa0996fd399b919edf0 100644
+--- a/src/locales/fa/connections.json
++++ b/src/locales/fa/connections.json
+@@ -3,6 +3,10 @@
+     "title": "اتصالات"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "غیر DIRECT",
++      "total": "مجموع"
++    },
+     "fields": {
+       "status": "وضعیت",
+       "host": "میزبان",
+diff --git a/src/locales/id/connections.json b/src/locales/id/connections.json
+index 30240554d5d5335e24febbc77911ef76179ff0f6..1484496c3df81f3ca01d308f5153eeb677866792 100644
+--- a/src/locales/id/connections.json
++++ b/src/locales/id/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Koneksi"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Non-DIRECT",
++      "total": "Total"
++    },
+     "fields": {
+       "status": "Status",
+       "host": "Host",
+diff --git a/src/locales/jp/connections.json b/src/locales/jp/connections.json
+index 5e268cf743b99192ee122e28ee9a4d0227ac1b08..4b1875ebfdccb8318cbce3f3a521ab28b7fdae11 100644
+--- a/src/locales/jp/connections.json
++++ b/src/locales/jp/connections.json
+@@ -3,6 +3,10 @@
+     "title": "接続"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "DIRECT 以外",
++      "total": "合計"
++    },
+     "fields": {
+       "status": "状態",
+       "host": "ホスト",
+diff --git a/src/locales/ko/connections.json b/src/locales/ko/connections.json
+index 7f04d38bc382e520bb5d920ddd6a628830822020..31df721d59dde7e044ad69c1436ff0d998c70680 100644
+--- a/src/locales/ko/connections.json
++++ b/src/locales/ko/connections.json
+@@ -3,6 +3,10 @@
+     "title": "연결"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "DIRECT 이외",
++      "total": "합계"
++    },
+     "fields": {
+       "status": "상태",
+       "host": "호스트",
+diff --git a/src/locales/pt/connections.json b/src/locales/pt/connections.json
+index 056f9c9ba60be86cf98919d281b071ed55445c93..22336c904a4b3c8ea91551b45e620d2e0c7e512a 100644
+--- a/src/locales/pt/connections.json
++++ b/src/locales/pt/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Conexões"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Não DIRECT",
++      "total": "Total"
++    },
+     "fields": {
+       "status": "Status",
+       "host": "Host",
+diff --git a/src/locales/ru/connections.json b/src/locales/ru/connections.json
+index c1dd1e22f76c8c6b463cdd84c65ee862928920aa..c5c8c386540c62e53838963842f38e3d4d428322 100644
+--- a/src/locales/ru/connections.json
++++ b/src/locales/ru/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Соединения"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Не DIRECT",
++      "total": "Всего"
++    },
+     "fields": {
+       "status": "Статус",
+       "host": "Хост",
+diff --git a/src/locales/tr/connections.json b/src/locales/tr/connections.json
+index 667d2ac9bb2d540e93cceb6c64f63ee341e6b19f..dfc715e9a567aae59d0e6b484d0cb434191854fb 100644
+--- a/src/locales/tr/connections.json
++++ b/src/locales/tr/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Bağlantılar"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "DIRECT dışı",
++      "total": "Toplam"
++    },
+     "fields": {
+       "status": "Durum",
+       "host": "Ana Bilgisayar",
+diff --git a/src/locales/tt/connections.json b/src/locales/tt/connections.json
+index f8e9dd52edf962ff5f8fceed10ab8cf47545b41f..240eab0548c3b9a6aaed0dc4a5f9517ce41b191d 100644
+--- a/src/locales/tt/connections.json
++++ b/src/locales/tt/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Тоташулар"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "DIRECT түгел",
++      "total": "Барлыгы"
++    },
+     "fields": {
+       "status": "Хәл",
+       "host": "Хост",
+diff --git a/src/locales/vi/connections.json b/src/locales/vi/connections.json
+index 41e6a14b03d0d10fbbb474df2429592872a8aae7..d54e924d434d61bbe729741fa4d9c483de9e0916 100644
+--- a/src/locales/vi/connections.json
++++ b/src/locales/vi/connections.json
+@@ -3,6 +3,10 @@
+     "title": "Kết nối"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "Không DIRECT",
++      "total": "Tổng"
++    },
+     "fields": {
+       "status": "Trạng thái",
+       "host": "Máy chủ",
+diff --git a/src/locales/zh/connections.json b/src/locales/zh/connections.json
+index 30091936aa252380f4b8087702ea31ee1336a350..f6c5cd8738cab0e30cc0ee2f1143c6eab1d8da58 100644
+--- a/src/locales/zh/connections.json
++++ b/src/locales/zh/connections.json
+@@ -3,6 +3,10 @@
+     "title": "连接"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "非 DIRECT",
++      "total": "合计"
++    },
+     "fields": {
+       "status": "状态",
+       "host": "主机",
+diff --git a/src/locales/zhtw/connections.json b/src/locales/zhtw/connections.json
+index 373a25e7ffa7b481708d6054908dc13d4aaa8332..bd8983ba4f84e561b2f164a9ca9896acb2e0ec5e 100644
+--- a/src/locales/zhtw/connections.json
++++ b/src/locales/zhtw/connections.json
+@@ -3,6 +3,10 @@
+     "title": "連線"
+   },
+   "components": {
++    "traffic": {
++      "nonDirect": "非 DIRECT",
++      "total": "合計"
++    },
+     "fields": {
+       "status": "狀態",
+       "host": "主機",
+diff --git a/src/pages/connections.tsx b/src/pages/connections.tsx
+index 79a28de02e2e20e5f4ac73591b856ea7cae58978..ff6097ff65fc34afbd37d031466c6a61ebdd82e7 100644
+--- a/src/pages/connections.tsx
++++ b/src/pages/connections.tsx
+@@ -34,6 +34,7 @@ import { VisibleConnectionRowItem } from '@/components/connection/connection-row
+ import { getConnectionStartTime } from '@/components/connection/connection-row-view'
+ import type { ConnectionRuleKind } from '@/components/connection/connection-rule'
+ import { ConnectionTable } from '@/components/connection/connection-table'
++import { ConnectionTrafficStats } from '@/components/connection/connection-traffic-stats'
+ import { useConnectionData } from '@/hooks/use-connection-data'
+ import { useConnectionSetting } from '@/hooks/use-connection-setting'
+ import { usePageSearch } from '@/hooks/use-page-search'
+@@ -332,6 +333,8 @@ const ConnectionsPage = () => {
+         )}
+       </Box>
+ 
++      <ConnectionTrafficStats connections={filterConn} />
++
+       {!hasTableData ? (
+         <BaseEmpty />
+       ) : isTableLayout ? (
+diff --git a/src/types/generated/i18n-keys.ts b/src/types/generated/i18n-keys.ts
+index fc03e315205e66d727dcf30097d25e0805c95d3a..92482c5c9248af8d40e17e21dc7023f6553b0339 100644
+--- a/src/types/generated/i18n-keys.ts
++++ b/src/types/generated/i18n-keys.ts
+@@ -3,6 +3,8 @@
+ 
+ export const translationKeys = [
+   'connections.page.title',
++  'connections.components.traffic.nonDirect',
++  'connections.components.traffic.total',
+   'connections.components.fields.status',
+   'connections.components.fields.host',
+   'connections.components.fields.dlSpeed',
+diff --git a/src/types/generated/i18n-resources.ts b/src/types/generated/i18n-resources.ts
+index ba2a3b0cfa0d411f284e5aa5d22484645a7e6f55..1705344ff518e2f7b49eb1595fe40cbde688311f 100644
+--- a/src/types/generated/i18n-resources.ts
++++ b/src/types/generated/i18n-resources.ts
+@@ -34,6 +34,10 @@ export interface TranslationResources {
+           downloadSpeed: string
+           uploadSpeed: string
+         }
++        traffic: {
++          nonDirect: string
++          total: string
++        }
+       }
+       page: {
+         title: string
