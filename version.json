@@ -1,8 +1,8 @@
 {
   "upstreamVersion": "v2.6.0",
   "upstreamCommit": "a5f58a7f5a95eb59cba5e6b7bbe3bb858185c8fd",
-  "patchHash": "374f62d5d9b7b38481504f3b2cc5b2ff364b7ef07085166d0970b2838b0b23b6",
+  "patchHash": "13489e2a4d6c0e9322ca2276b60455086f783df76500ce228fea2a0d2e49608e",
   "buildHash": "943a3feed7d83f27e3938b3f3eecbfb59b4ae7128261a67fb8ecf9eb78770ac0",
-  "revision": 3,
-  "releaseTag": "v2.6.0-custom-3"
+  "revision": 4,
+  "releaseTag": "v2.6.0-custom-4"
 }
